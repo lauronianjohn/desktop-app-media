@@ -1,0 +1,334 @@
+<script setup>
+import { reactive, ref, watch, onMounted } from 'vue'
+import { mediaOptions } from '../constants/mediaOptions'
+import { useMediaPath } from '../composables/useMediaPath.js'
+import MultiSelectDropdown from './MultiSelectDropdown.vue'
+import VideoModal from './VideoModal.vue'
+
+const { resolveImagePath } = useMediaPath()
+const emit = defineEmits(['close', 'apply'])
+
+const filters = reactive({
+  mediaType: '',
+  years: [],
+  studios: [],
+  ethnicities: [],
+  topics: [],
+  distributors: [],
+  clothings: [],
+  locations: [],
+  interracial: false,
+  lesbian: false,
+  castScenes: [],
+  cumshotLocations: [],
+  keywords: [],
+  dateAdded: '',
+})
+
+
+function reset() {
+  Object.assign(filters, {
+    mediaType: '',
+    years: [],
+    studios: [],
+    ethnicities: [],
+    topics: [],
+    distributors: [],
+    clothings: [],
+    locations: [],
+    interracial: false,
+    lesbian: false,
+    castScenes: [],
+    cumshotLocations: [],
+    keywords: [],
+    dateAdded: '',
+  })
+}
+
+async function apply() {
+  await loadPreview()
+  emit('apply', {
+    mediaType: filters.mediaType,
+    years: [...filters.years],
+    studios: [...filters.studios],
+    ethnicities: [...filters.ethnicities],
+    topics: [...filters.topics],
+    distributors: [...filters.distributors],
+    clothings: [...filters.clothings],
+    locations: [...filters.locations],
+    interracial: filters.interracial,
+    lesbian: filters.lesbian,
+    castScenes: [...filters.castScenes],
+    cumshotLocations: [...filters.cumshotLocations],
+    keywords: [...filters.keywords],
+    dateAdded: filters.dateAdded,
+  })
+}
+
+const previewVideos = ref([])
+const previewLoading = ref(false)
+
+function buildPreviewFilters() {
+  return {
+    media_type: filters.mediaType || undefined,
+    year: filters.years.length ? filters.years.join(',') : undefined,
+    studio: filters.studios.length ? filters.studios.join(',') : undefined,
+    ethnicity: filters.ethnicities.length ? filters.ethnicities.join(',') : undefined,
+    topic: filters.topics.length ? filters.topics.join(',') : undefined,
+    distributor: filters.distributors.length ? filters.distributors.join(',') : undefined,
+    clothing: filters.clothings.length ? filters.clothings.join(',') : undefined,
+    location: filters.locations.length ? filters.locations.join(',') : undefined,
+    interracial: filters.interracial || undefined,
+    lesbian: filters.lesbian || undefined,
+    cast_scene: filters.castScenes.length ? filters.castScenes.join(',') : undefined,
+    cumshot_location: filters.cumshotLocations.length ? filters.cumshotLocations.join(',') : undefined,
+    keywords: filters.keywords.length ? filters.keywords.join(',') : undefined,
+    date_added: filters.dateAdded || undefined,
+    limit: 18
+  }
+}
+
+async function loadPreview() {
+  previewLoading.value = true
+  try {
+    previewVideos.value = await window.db.videos.getAll(buildPreviewFilters())
+  } catch {
+    previewVideos.value = []
+  } finally {
+    previewLoading.value = false
+  }
+}
+
+const studioOptions = ref([])
+const locationOptions = ref([])
+const distributorOptions = ref([])
+const topicOptions = ref([])
+const clothingOptions = ref([])
+const keywordOptions = ref([])
+
+onMounted(async () => {
+  try {
+    const [studios, locs, dists, topics, clothings, keywords] = await Promise.all([
+      window.db.studios.getAll({ limit: 99999 }),
+      window.db.videos.getDistinctValues('distributor'),
+      window.db.videos.getDistinctValues('location'),
+      window.db.videos.getDistinctValues('topic'),
+      window.db.videos.getDistinctValues('clothing'),
+      window.db.videos.getDistinctKeywords(),
+    ])
+    studioOptions.value = studios.map(s => s.name).filter(Boolean).sort((a, b) => a.localeCompare(b))
+    locationOptions.value = locs
+    distributorOptions.value = dists
+    topicOptions.value = topics
+    clothingOptions.value = clothings
+    keywordOptions.value = keywords
+  } catch {}
+})
+
+const selectedVideo = ref(null)
+
+const props = defineProps({
+  show: { type: Boolean, default: false },
+  initialFilters: { type: Object, default: null },
+})
+watch(() => props.show, (val) => {
+  if (val) {
+    if (props.initialFilters) {
+      Object.assign(filters, {
+        mediaType: props.initialFilters.mediaType || '',
+        years: [...(props.initialFilters.years || [])],
+        studios: [...(props.initialFilters.studios || [])],
+        ethnicities: [...(props.initialFilters.ethnicities || [])],
+        topics: [...(props.initialFilters.topics || [])],
+        distributors: [...(props.initialFilters.distributors || [])],
+        clothings: [...(props.initialFilters.clothings || [])],
+        locations: [...(props.initialFilters.locations || [])],
+        interracial: props.initialFilters.interracial || false,
+        lesbian: props.initialFilters.lesbian || false,
+        castScenes: [...(props.initialFilters.castScenes || [])],
+        cumshotLocations: [...(props.initialFilters.cumshotLocations || [])],
+        keywords: [...(props.initialFilters.keywords || [])],
+        dateAdded: props.initialFilters.dateAdded || '',
+      })
+    }
+    loadPreview()
+  }
+}, { immediate: true })
+</script>
+
+<template>
+  <Teleport to="body">
+    <Transition name="modal">
+      <div v-if="show" class="fixed inset-0 z-[100] flex items-center justify-center">
+        <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="emit('close')" />
+
+        <div class="relative w-[95vw] max-w-[1600px] h-[92vh] bg-white rounded-2xl border border-gray-200 shadow-2xl flex flex-col overflow-hidden">
+
+          <!-- Header -->
+          <div class="flex items-center justify-between px-6 py-4 border-b border-gray-200 shrink-0">
+            <h2 class="text-2xl font-bold italic font-serif text-[#111111]">Filter Media</h2>
+            <button class="p-2 rounded-lg text-gray-500 hover:text-[#111111] hover:bg-gray-100 transition" @click="emit('close')">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12" /></svg>
+            </button>
+          </div>
+
+          <!-- Body -->
+          <div class="flex flex-1 overflow-hidden p-4 gap-4">
+
+            <!-- Left: filter fields -->
+            <div class="w-[440px] bg-[#F0F4FF] rounded-2xl border border-gray-200 overflow-y-auto shrink-0 p-6 space-y-4">
+
+              <!-- Media Type -->
+              <div>
+                <label class="block text-sm font-medium text-[#1a3a6e] mb-1">Media Type</label>
+                <select v-model="filters.mediaType" class="w-full px-3 py-2 rounded-lg bg-white border border-gray-200 text-sm text-[#111111] outline-none focus:border-[#0B3D91] transition">
+                  <option value="">All types</option>
+                  <option value="full">Full Videos</option>
+                  <option value="scene">Scenes</option>
+                  <option value="picture">Picture Sets</option>
+                </select>
+              </div>
+
+              <!-- Year of Production -->
+              <div>
+                <label class="block text-sm font-medium text-[#1a3a6e] mb-1">Year of Production</label>
+                <MultiSelectDropdown v-model="filters.years" :options="mediaOptions.productionYear" placeholder="Search year..." />
+              </div>
+
+              <!-- Production Studio -->
+              <div>
+                <label class="block text-sm font-medium text-[#1a3a6e] mb-1">Production Studio</label>
+                <MultiSelectDropdown v-model="filters.studios" :options="studioOptions" placeholder="Search studio..." />
+              </div>
+
+              <!-- Location -->
+              <div>
+                <label class="block text-sm font-medium text-[#1a3a6e] mb-1">Location</label>
+                <MultiSelectDropdown v-model="filters.distributors" :options="locationOptions" :allow-custom="true" placeholder="Search location..." />
+              </div>
+
+              <!-- Ethnicity -->
+              <div>
+                <label class="block text-sm font-medium text-[#1a3a6e] mb-1">Ethnicity</label>
+                <MultiSelectDropdown v-model="filters.ethnicities" :options="mediaOptions.ethnicity" placeholder="Search ethnicity..." />
+              </div>
+
+              <!-- Topic -->
+              <div>
+                <label class="block text-sm font-medium text-[#1a3a6e] mb-1">Topic</label>
+                <MultiSelectDropdown v-model="filters.topics" :options="topicOptions" :allow-custom="true" placeholder="Search topic..." />
+              </div>
+
+              <!-- Clothing -->
+              <div>
+                <label class="block text-sm font-medium text-[#1a3a6e] mb-1">Clothing</label>
+                <MultiSelectDropdown v-model="filters.clothings" :options="clothingOptions" :allow-custom="true" placeholder="Search clothing..." />
+              </div>
+
+              <!-- Distributor -->
+              <div>
+                <label class="block text-sm font-medium text-[#1a3a6e] mb-1">Distributor</label>
+                <MultiSelectDropdown v-model="filters.locations" :options="distributorOptions" :allow-custom="true" placeholder="Search distributor..." />
+              </div>
+
+              <!-- Cast Scene -->
+              <div>
+                <label class="block text-sm font-medium text-[#1a3a6e] mb-1">Cast Scene</label>
+                <MultiSelectDropdown v-model="filters.castScenes" :options="mediaOptions.castScene" placeholder="Search cast..." />
+              </div>
+
+              <!-- Cumshot Location -->
+              <div>
+                <label class="block text-sm font-medium text-[#1a3a6e] mb-1">Cumshot Location</label>
+                <MultiSelectDropdown v-model="filters.cumshotLocations" :options="mediaOptions.cumShotLocation" placeholder="Search location..." />
+              </div>
+
+              <!-- Checkboxes -->
+              <div class="flex items-center gap-6">
+                <label class="flex items-center gap-2 cursor-pointer select-none">
+                  <input v-model="filters.interracial" type="checkbox" class="w-4 h-4 accent-[#0B3D91] rounded" />
+                  <span class="text-sm text-[#111111]">Interracial</span>
+                </label>
+                <label class="flex items-center gap-2 cursor-pointer select-none">
+                  <input v-model="filters.lesbian" type="checkbox" class="w-4 h-4 accent-[#0B3D91] rounded" />
+                  <span class="text-sm text-[#111111]">Lesbian</span>
+                </label>
+              </div>
+
+              <!-- Keywords -->
+              <div>
+                <label class="block text-sm font-medium text-[#1a3a6e] mb-1">Keywords</label>
+                <MultiSelectDropdown v-model="filters.keywords" :options="keywordOptions" :allow-custom="true" placeholder="Search keyword..." />
+              </div>
+
+              <!-- Date Added -->
+              <div>
+                <label class="block text-sm font-medium text-[#1a3a6e] mb-1">Date Added</label>
+                <input v-model="filters.dateAdded" type="date" class="w-full px-3 py-2 rounded-lg bg-white border border-gray-200 text-sm text-[#111111] outline-none focus:border-[#0B3D91] transition" />
+              </div>
+
+              <!-- Action buttons -->
+              <div class="mt-2 pt-6 border-t border-gray-200 flex items-center gap-3">
+                <button class="flex-1 py-2.5 rounded-full border border-gray-300 text-gray-500 hover:bg-gray-100 hover:text-[#111111] transition text-sm font-medium" @click="reset">Clear All</button>
+                <button class="flex-1 py-2.5 rounded-full bg-[#0B3D91] hover:bg-[#0a3580] text-white transition text-sm font-bold" @click="apply">Apply Filters</button>
+              </div>
+
+            </div>
+
+            <!-- Right: live video preview -->
+            <div class="flex-1 bg-[#F0F4FF] rounded-2xl border border-gray-200 overflow-hidden flex flex-col">
+              <div class="flex items-center justify-between px-5 py-3 border-b border-gray-200 shrink-0">
+                <span class="text-sm font-semibold text-[#1a3a6e]">Preview</span>
+                <span class="text-xs text-gray-400">{{ previewVideos.length }} result{{ previewVideos.length !== 1 ? 's' : '' }}</span>
+              </div>
+              <div v-if="previewLoading" class="flex-1 flex items-center justify-center">
+                <svg class="w-6 h-6 animate-spin text-[#0B3D91]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 12a8 8 0 018-8" /></svg>
+              </div>
+              <div v-else-if="previewVideos.length === 0" class="flex-1 flex flex-col items-center justify-center gap-2 text-gray-400">
+                <svg class="w-10 h-10" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3.375 19.5h17.25m-17.25 0a1.125 1.125 0 01-1.125-1.125M3.375 19.5h1.5C5.496 19.5 6 18.996 6 18.375m-3.75.125v-6.375A3.375 3.375 0 015.625 8.625h12.75A3.375 3.375 0 0121.75 12v6.375m-18.375 0h18.375" /></svg>
+                <p class="text-sm">No videos match these filters</p>
+              </div>
+              <div v-else class="flex-1 overflow-y-auto p-4">
+                <div class="grid grid-cols-3 gap-3">
+                  <div v-for="v in previewVideos" :key="v.id" class="bg-white rounded-xl border border-gray-200 overflow-hidden cursor-pointer hover:shadow-md transition" @click="selectedVideo = v">
+                    <div class="aspect-video bg-gray-100 overflow-hidden relative">
+                      <img v-if="v.local_thumbnail_path || v.thumbnail_path" :src="resolveImagePath(v.thumbnail_path, v.local_thumbnail_path)" :alt="v.title" class="w-full h-full object-cover" />
+                      <div v-else class="w-full h-full flex items-center justify-center bg-gray-200">
+                        <svg class="w-8 h-8 text-gray-400" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
+                      </div>
+                      <span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase text-white" :class="v.video_type === 'scene' ? 'bg-violet-600' : v.video_type === 'picture' ? 'bg-pink-600' : 'bg-[#0B3D91]'">{{ v.video_type === 'scene' ? 'Scene' : v.video_type === 'picture' ? 'Pic' : 'Full' }}</span>
+                    </div>
+                    <div class="px-2 py-1.5">
+                      <p class="text-xs font-semibold truncate text-[#111111]">{{ v.title }}</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </div>
+    </Transition>
+  </Teleport>
+
+  <VideoModal :show="!!selectedVideo" :video="selectedVideo" @close="selectedVideo = null" />
+</template>
+
+<style scoped>
+.modal-enter-active,
+.modal-leave-active {
+  transition: opacity 0.3s ease;
+}
+.modal-enter-active .relative,
+.modal-leave-active .relative {
+  transition: transform 0.3s ease;
+}
+.modal-enter-from,
+.modal-leave-to {
+  opacity: 0;
+}
+.modal-enter-from .relative {
+  transform: scale(0.95);
+}
+</style>

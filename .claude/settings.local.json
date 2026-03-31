@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm install:*)",
+      "Bash(python:*)",
+      "Bash(node -e:*)",
+      "Bash(/d/xampp/perl/bin/perl.exe:*)",
+      "Bash(xargs grep:*)",
+      "Bash(find /c/Users/user/Desktop/project/porn-app/src -name *Settings* -o -name *settings*)",
+      "Bash(grep -E \"\\\\.\\(vue|js\\)$\")",
+      "Bash(xargs ls:*)",
+      "Bash(grep -E \"\\\\.\\(js|ts\\)$\")",
+      "Bash(npm uninstall:*)",
+      "Bash(npx playwright:*)",
+      "WebFetch(domain:app.scrappey.com)",
+      "WebFetch(domain:scrappey.com)"
+    ]
+  }
+}
