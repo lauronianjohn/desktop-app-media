@@ -36,6 +36,7 @@ const form = reactive({
   location: '',
   topic: '',
   description: '',
+  synopsis: '',
   video_path: null,
   local_video_path: null,
   duration: null,
@@ -48,7 +49,9 @@ const form = reactive({
   cast_scene: '',
   is_interracial: false,
   is_lesbian: false,
-  _studio_id: null
+  _studio_id: null,
+  start_time_seconds: null,
+  end_time_seconds: null
 })
 
 const CUMSHOT_OPTIONS = [
@@ -109,22 +112,39 @@ async function createQuickStudio() {
 const allPerformers = ref([])
 const selectedActresses = ref([])
 const actressSearch = ref('')
-
-const filteredPerformers = computed(() =>
-  allPerformers.value.filter((p) => !selectedActresses.value.find((s) => s.id === p.id))
-)
-
 let actressSearchTimer = null
+
+const selectedIds = computed(() => new Set(selectedActresses.value.map(p => p.id)))
+
+// No search → show only selected. Searching → DB results + always pin selected.
+const displayedPerformers = computed(() => {
+  const q = actressSearch.value.toLowerCase().trim()
+  if (!q) return [...selectedActresses.value].sort((a, b) => a.name.localeCompare(b.name))
+  const listIds = new Set(allPerformers.value.map(p => p.id))
+  const pinned = selectedActresses.value.filter(p => !listIds.has(p.id))
+  return [...pinned, ...allPerformers.value].sort((a, b) => {
+    const aIn = selectedIds.value.has(a.id) ? 0 : 1
+    const bIn = selectedIds.value.has(b.id) ? 0 : 1
+    if (aIn !== bIn) return aIn - bIn
+    return a.name.localeCompare(b.name)
+  })
+})
+
 watch(actressSearch, (q) => {
   clearTimeout(actressSearchTimer)
-  if (!q.trim()) {
-    allPerformers.value = []
-    return
-  }
+  if (!q.trim()) { allPerformers.value = []; return }
   actressSearchTimer = setTimeout(async () => {
     allPerformers.value = await window.db.performers.getAll({ search: q.trim(), limit: 20 })
   }, 300)
 })
+
+function togglePerformer(performer) {
+  if (selectedIds.value.has(performer.id)) {
+    selectedActresses.value = selectedActresses.value.filter(p => p.id !== performer.id)
+  } else {
+    selectedActresses.value = [...selectedActresses.value, performer]
+  }
+}
 
 // Parent full video picker (for scenes)
 const allFullVideos = ref([])
@@ -169,7 +189,7 @@ async function pickVideoFile() {
     return
   }
   const filePath = await window.api.selectFile([
-    { name: 'Videos', extensions: ['mp4', 'mkv', 'avi', 'mov', 'wmv', 'webm', 'm4v'] }
+    { name: 'Videos', extensions: ['mp4', 'mkv', 'avi', 'mov', 'wmv', 'webm', 'm4v', 'flv', 'mpg', 'mpeg'] }
   ])
   if (!filePath) return
   try {
@@ -179,33 +199,69 @@ async function pickVideoFile() {
   }
   const secs = await window.api.getVideoDuration(form.local_video_path)
   if (secs) form.duration = Math.round(secs)
+
+  // Parse "Title, Scene N.ext" pattern from filename
+  const basename = (form.local_video_path || '').replace(/\\/g, '/').split('/').pop() || ''
+  const nameNoExt = basename.replace(/\.[^.]+$/, '').trim()
+  const parts = nameNoExt.split(',').map(p => p.trim()).filter(Boolean)
+  const lastPart = parts[parts.length - 1] || ''
+  const sceneNumMatch = lastPart.match(/^Scene\s+(\d+)$/i)
+
+  if (sceneNumMatch && parts.length >= 3) {
+    // "Performers, Title, Scene N.ext"
+    form.title        = parts[parts.length - 2]
+    form.scene_number = sceneNumMatch[1]
+    form.video_type   = 'scene'
+  } else if (parts.length >= 3) {
+    // "Performers, Title, Studio.ext"
+    form.title = parts[1]
+  } else {
+    // Plain filename
+    form.title = nameNoExt
+  }
 }
 
-async function pickThumbnail() {
+const coverImages = ref([]) // [{ id?: number, localPath: string }]
+const addingCovers = ref(false)
+
+function toFileUrl(p) {
+  if (!p) return ''
+  if (p.startsWith('http') || p.startsWith('file://')) return p
+  const normalized = p.replace(/\\/g, '/')
+  const encoded = normalized.split('/').map(seg =>
+    /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg)
+  ).join('/')
+  return 'file:///' + encoded
+}
+
+async function addCovers() {
   const baseDir = settings.coverDirectory || settings.imageDirectory
   if (!baseDir) {
     toast.add('Please set a Cover or Image Directory in Settings first.', 'error')
     return
   }
-  const filePath = await window.api.selectFile([
-    { name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp'] }
-  ])
-  if (!filePath) return
+  const destDir = baseDir + '\\Cover Photo'
+  addingCovers.value = true
   try {
-    form.local_thumbnail_path = await window.api.copyFileToDir(filePath, baseDir + '\\Cover Photo')
-  } catch {
-    form.local_thumbnail_path = filePath
+    const filePaths = await window.api.selectFiles([
+      { name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp'] }
+    ])
+    if (!filePaths?.length) return
+    for (const filePath of filePaths) {
+      try {
+        const copied = await window.api.copyFileToDir(filePath, destDir)
+        coverImages.value.push({ localPath: copied })
+      } catch {
+        coverImages.value.push({ localPath: filePath })
+      }
+    }
+  } finally {
+    addingCovers.value = false
   }
 }
 
-function addActress(performer) {
-  selectedActresses.value.push(performer)
-  actressSearch.value = ''
-  allPerformers.value = []
-}
-
-function removeActress(id) {
-  selectedActresses.value = selectedActresses.value.filter((p) => p.id !== id)
+function removeCover(index) {
+  coverImages.value.splice(index, 1)
 }
 
 const addingQuickActress = ref(false)
@@ -221,7 +277,9 @@ async function addQuickActress() {
       is_active: 1
     }
     const created = await window.db.performers.create(performerData)
-    addActress(created)
+    allPerformers.value = [...allPerformers.value, created]
+    togglePerformer(created)
+    actressSearch.value = ''
     if (isOnline.value) {
       try { await performerApi.create(performerData) }
       catch { await window.db.syncQueue.add('performers', created.id, 'create', performerData) }
@@ -233,6 +291,104 @@ async function addQuickActress() {
   } finally {
     addingQuickActress.value = false
   }
+}
+
+// ── IAFD auto-fill ────────────────────────────────────────────────────────────
+const scrapeMode = ref('url')
+const scrapeUrl = ref('')
+const scraping = ref(false)
+const scrapeError = ref(null)
+const scrapedSourceUrl = ref('')
+const scrapeTitleQuery = ref('')
+const scrapeTitleResults = ref([])
+const scrapeTitleLoading = ref(false)
+
+async function fillFromUrl(url) {
+  scraping.value = true
+  scrapeError.value = null
+  try {
+    const res = await window.electron.ipcRenderer.invoke('performer:scrape-title', url)
+    if (!res.success) throw new Error(res.error || 'Scrape failed')
+    const meta = res.meta || {}
+    const names = res.names || []
+
+    if (meta.title)             form.alternative_title = meta.title
+    if (meta.alternative_title) form.alternative_title = meta.alternative_title
+    if (meta.director)          form.director          = meta.director
+    if (meta.country_of_origin) form.country_of_origin = meta.country_of_origin
+    if (meta.distributor)       form.distributor       = meta.distributor
+    if (meta.synopsis)          form.synopsis          = meta.synopsis
+    if (meta.duration)          form.duration          = meta.duration
+    if (meta.topic)             form.topic             = meta.topic
+    if (meta.release_year)      form.year_of_production = String(meta.release_year)
+    else if (meta.published_at) form.year_of_production = meta.published_at.slice(0, 4)
+    form.iafd_link = url
+
+    // Set studio — find existing or skip
+    if (meta.studio) {
+      const studios = await window.db.studios.getAll({ search: meta.studio, limit: 5 })
+      const match = studios.find(s => s.name.toLowerCase() === meta.studio.toLowerCase())
+      if (match) selectStudio(match)
+      else studioSearch.value = meta.studio
+    }
+
+    // Add performers — find existing or create minimal record
+    for (const name of names) {
+      if (selectedActresses.value.find(p => p.name.toLowerCase() === name.toLowerCase())) continue
+      const results = await window.db.performers.getAll({ search: name, limit: 10 })
+      const match = results.find(p => p.name.toLowerCase() === name.toLowerCase())
+      if (match) {
+        togglePerformer(match)
+      } else {
+        const slug = name.toLowerCase().trim().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')
+        const created = await window.db.performers.create({ name: name.trim(), slug, is_active: true })
+        if (created) {
+          allPerformers.value = [...allPerformers.value, created]
+          togglePerformer(created)
+          toast.add(`Created new performer: ${name}`, 'info')
+        }
+      }
+    }
+
+    toast.add('Form filled from IAFD!', 'success')
+    scrapedSourceUrl.value = url
+    scrapeTitleResults.value = []
+    scrapeTitleQuery.value = ''
+  } catch (e) {
+    scrapeError.value = e.message
+  } finally {
+    scraping.value = false
+  }
+}
+
+async function scrapeAndFill() {
+  const url = scrapeUrl.value.trim()
+  if (url) await fillFromUrl(url)
+}
+
+async function searchTitleAndFill() {
+  const q = scrapeTitleQuery.value.trim()
+  if (!q) return
+  scrapeTitleLoading.value = true
+  scrapeError.value = null
+  try {
+    const res = await window.electron.ipcRenderer.invoke('media:search-titles', q)
+    if (!res.success) throw new Error(res.error)
+    scrapeTitleResults.value = res.results || []
+    if (!scrapeTitleResults.value.length) scrapeError.value = `No results found for "${q}"`
+  } catch (e) {
+    scrapeError.value = e.message
+  } finally {
+    scrapeTitleLoading.value = false
+  }
+}
+
+async function pickTitleResult(item) {
+  scrapeUrl.value = item.url
+  scrapeMode.value = 'url'
+  scrapeTitleResults.value = []
+  scrapeTitleQuery.value = ''
+  await fillFromUrl(item.url)
 }
 
 const currentYear = new Date().getFullYear()
@@ -287,6 +443,7 @@ onMounted(async () => {
     form.location = video.location || ''
     form.topic = video.topic || ''
     form.description = video.description || ''
+    form.synopsis = video.synopsis || ''
     form.video_path = video.video_path || null
     form.local_video_path = video.local_video_path || null
     form.duration = video.duration || null
@@ -299,6 +456,8 @@ onMounted(async () => {
     form.cast_scene = video.cast_scene || ''
     form.is_interracial = !!video.is_interracial
     form.is_lesbian = !!video.is_lesbian
+    form.start_time_seconds = video.start_time_seconds ?? null
+    form.end_time_seconds = video.end_time_seconds ?? null
 
     // Pre-fill picture folder
     if (video.video_type === 'picture' && video.local_video_path) {
@@ -316,7 +475,18 @@ onMounted(async () => {
       if (parent) selectedParentVideo.value = parent
     }
 
-    // Load performers linked to this video
+    // Load cover images from video_images table
+    try {
+      const imgs = await window.db.videoImages.getByVideoId(videoId.value)
+      if (imgs?.length) {
+        coverImages.value = imgs.map(img => ({ id: img.id, localPath: img.path }))
+      } else if (form.local_thumbnail_path) {
+        // Migrate existing single cover into the array
+        coverImages.value = [{ localPath: form.local_thumbnail_path }]
+      }
+    } catch {}
+
+    // Load all performers for checklist, then mark which are linked to this video
     try {
       selectedActresses.value = await window.db.performers.getByVideoId(videoId.value)
     } catch {}
@@ -340,6 +510,43 @@ onMounted(async () => {
 })
 
 const saving = ref(false)
+const showVideoPanel = ref(true)
+const miniPlayerCodecError = ref(false)
+const miniPlayerEl = ref(null)
+
+watch(() => form.local_video_path, () => { miniPlayerCodecError.value = false })
+
+const UNSUPPORTED_EXTS = new Set(['.wmv', '.mpg', '.mpeg', '.flv', '.avi', '.asf'])
+const miniPlayerMaybeUnsupported = computed(() => {
+  if (!form.local_video_path) return false
+  const ext = '.' + form.local_video_path.split('.').pop().toLowerCase()
+  return UNSUPPORTED_EXTS.has(ext)
+})
+
+function handleMiniPlayerError(e) {
+  const code = e.target?.error?.code
+  if (code === 3 || code === 4) {
+    miniPlayerCodecError.value = true
+  }
+}
+
+function openMiniPlayerExternal() {
+  if (form.local_video_path) window.api.openPath(form.local_video_path)
+}
+
+function handleMiniPlayerLoaded() {
+  if (form.start_time_seconds != null && miniPlayerEl.value) {
+    miniPlayerEl.value.currentTime = form.start_time_seconds
+  }
+}
+
+function handleMiniPlayerTimeUpdate() {
+  if (!miniPlayerEl.value) return
+  if (form.end_time_seconds != null && miniPlayerEl.value.currentTime >= form.end_time_seconds) {
+    miniPlayerEl.value.pause()
+    miniPlayerEl.value.currentTime = form.start_time_seconds ?? 0
+  }
+}
 
 async function handleSave() {
   const isPicture = form.video_type === 'picture'
@@ -356,13 +563,18 @@ async function handleSave() {
       // Note: slug is intentionally excluded from updates to avoid "slug already in use" errors
       // Slugs should only be set during initial video creation
       description: form.description || null,
+      synopsis: form.synopsis || null,
       video_path: form.video_path || null,
       local_video_path: isPicture
         ? (pictureFolder.value ? JSON.stringify([pictureFolder.value]) : null)
         : (form.local_video_path || null),
-      duration: form.duration || null,
+      duration: (form.video_type === 'scene' && form.start_time_seconds != null && form.end_time_seconds != null)
+        ? Math.round(form.end_time_seconds - form.start_time_seconds)
+        : (form.duration || null),
+      start_time_seconds: form.start_time_seconds ?? null,
+      end_time_seconds: form.end_time_seconds ?? null,
       thumbnail_path: form.thumbnail_path || null,
-      local_thumbnail_path: form.local_thumbnail_path || null,
+      local_thumbnail_path: coverImages.value[0]?.localPath || form.local_thumbnail_path || null,
       published_at: form.year_of_production ? `${form.year_of_production}-01-01` : null,
       is_published: 1,
       video_type: form.video_type,
@@ -391,7 +603,17 @@ async function handleSave() {
     // 2. SQLite update
     await window.db.videos.update(videoId.value, videoData)
 
-    // 3. Save performers
+    // 3. Save cover images
+    try {
+      await window.db.videoImages.setByVideoId(
+        videoId.value,
+        coverImages.value.map((img, i) => ({ path: img.localPath, is_primary: i === 0 ? 1 : 0 }))
+      )
+    } catch (e) {
+      console.warn('Failed to save cover images:', e)
+    }
+
+    // 4. Save performers
     try {
       await window.db.performers.setVideoPerformers(videoId.value, selectedActresses.value.map(p => p.id))
     } catch (e) {
@@ -473,6 +695,20 @@ function handleCancel() {
               <path d="M15 9l-6 6M9 9l6 6" stroke="currentColor" stroke-width="2" fill="none" />
             </svg>
           </button>
+
+          <!-- Watch video toggle — only for non-picture types with a local file -->
+          <button
+            v-if="!loading && form.local_video_path && form.video_type !== 'picture'"
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition"
+            :class="showVideoPanel ? 'bg-[#0B3D91] text-white' : 'text-gray-500 hover:text-[#0B3D91] hover:bg-[#0B3D91]/8'"
+            :title="showVideoPanel ? 'Hide player' : 'Watch while editing'"
+            @click="showVideoPanel = !showVideoPanel"
+          >
+            <svg class="w-4 h-4 shrink-0" fill="currentColor" viewBox="0 0 24 24">
+              <path d="M8 6.82v10.36c0 .79.87 1.27 1.54.84l8.14-5.18a1 1 0 000-1.69L9.54 5.98A1 1 0 008 6.82z"/>
+            </svg>
+            {{ showVideoPanel ? 'Hide Player' : 'Watch' }}
+          </button>
         </div>
         <div class="flex items-center gap-3">
           <div class="text-right">
@@ -497,6 +733,107 @@ function handleCancel() {
         <!-- Left Column -->
         <div class="flex-1 flex flex-col gap-4 overflow-y-auto pr-2">
 
+          <!-- IAFD Auto-fill -->
+          <section class="bg-[#EEF2FF] rounded-2xl p-5 border border-[#C7D2FE]">
+            <div class="flex items-center gap-2 mb-3">
+              <svg class="w-4 h-4 text-[#0B3D91]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+              </svg>
+              <span class="text-sm font-bold text-[#0B3D91]">Auto-fill from IAFD</span>
+              <div class="flex gap-1 ml-auto">
+                <button
+                  class="px-3 py-1 text-xs font-semibold rounded-lg transition"
+                  :class="scrapeMode === 'title' ? 'bg-[#0B3D91] text-white' : 'bg-white border border-gray-200 text-gray-500 hover:border-[#0B3D91]'"
+                  @click="scrapeMode = 'title'; scrapeError = null; scrapeTitleResults = []"
+                >Search by Title</button>
+                <button
+                  class="px-3 py-1 text-xs font-semibold rounded-lg transition"
+                  :class="scrapeMode === 'url' ? 'bg-[#0B3D91] text-white' : 'bg-white border border-gray-200 text-gray-500 hover:border-[#0B3D91]'"
+                  @click="scrapeMode = 'url'; scrapeError = null; scrapeTitleResults = []"
+                >Paste URL</button>
+              </div>
+            </div>
+
+            <!-- Title search mode -->
+            <div v-if="scrapeMode === 'title'">
+              <div class="flex gap-2">
+                <input
+                  v-model="scrapeTitleQuery"
+                  type="text"
+                  placeholder="e.g. Reign of Tera 3"
+                  class="flex-1 px-4 py-2 rounded-lg bg-white border border-[#C7D2FE] text-sm text-[#111111] placeholder-gray-400 outline-none focus:border-[#0B3D91] transition"
+                  @keydown.enter="searchTitleAndFill"
+                />
+                <button
+                  class="px-5 py-2 bg-[#0B3D91] hover:bg-[#0a3580] text-white text-sm font-semibold rounded-lg transition disabled:opacity-50 flex items-center gap-2 shrink-0"
+                  :disabled="scrapeTitleLoading || scraping || !scrapeTitleQuery.trim()"
+                  @click="searchTitleAndFill"
+                >
+                  <svg v-if="scrapeTitleLoading" class="w-4 h-4 animate-spin" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 12a8 8 0 018-8"/></svg>
+                  {{ scrapeTitleLoading ? 'Searching…' : 'Search' }}
+                </button>
+              </div>
+              <div v-if="scrapeTitleResults.length" class="mt-2 bg-white border border-gray-200 rounded-xl overflow-hidden">
+                <div class="divide-y divide-gray-100 max-h-56 overflow-y-auto">
+                  <button
+                    v-for="item in scrapeTitleResults"
+                    :key="item.url"
+                    class="w-full flex items-center gap-3 px-4 py-2.5 hover:bg-[#F0F4FF] transition text-left"
+                    :disabled="scraping"
+                    @click="pickTitleResult(item)"
+                  >
+                    <div class="flex-1 min-w-0">
+                      <p class="text-sm font-semibold text-[#111111] truncate">{{ item.title }}</p>
+                      <p class="text-xs text-gray-400 truncate">
+                        <span v-if="item.year">{{ item.year }}</span>
+                        <span v-if="item.year && item.studio"> · </span>
+                        <span v-if="item.studio">{{ item.studio }}</span>
+                        <span v-if="item.aka" class="italic ml-1">· {{ item.aka }}</span>
+                      </p>
+                    </div>
+                    <svg v-if="scraping" class="w-3.5 h-3.5 text-gray-400 animate-spin shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 12a8 8 0 018-8"/></svg>
+                    <svg v-else class="w-3.5 h-3.5 text-gray-300 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- URL mode -->
+            <div v-else class="flex gap-2">
+              <input
+                v-model="scrapeUrl"
+                type="text"
+                placeholder="https://www.iafd.com/title.rme/id=..."
+                class="flex-1 px-4 py-2 rounded-lg bg-white border border-[#C7D2FE] text-sm text-[#111111] placeholder-gray-400 outline-none focus:border-[#0B3D91] transition"
+                @keydown.enter="scrapeAndFill"
+              />
+              <button
+                class="px-5 py-2 bg-[#0B3D91] hover:bg-[#0a3580] text-white text-sm font-semibold rounded-lg transition disabled:opacity-50 flex items-center gap-2 shrink-0"
+                :disabled="scraping || !scrapeUrl.trim()"
+                @click="scrapeAndFill"
+              >
+                <svg v-if="scraping" class="w-4 h-4 animate-spin" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 12a8 8 0 018-8"/></svg>
+                {{ scraping ? 'Filling…' : 'Scrape & Fill' }}
+              </button>
+            </div>
+
+            <p v-if="scrapeError" class="mt-2 text-xs text-red-500">{{ scrapeError }}</p>
+          </section>
+
+          <!-- Scraped Source Link -->
+          <section v-if="scrapedSourceUrl" class="bg-white rounded-2xl px-6 py-4 border border-gray-200 flex items-center gap-3">
+            <svg class="w-4 h-4 text-gray-400 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
+            </svg>
+            <span class="text-sm text-gray-500 font-medium">IAFD Source:</span>
+            <a
+              :href="scrapedSourceUrl"
+              target="_blank"
+              class="text-sm text-[#0B3D91] hover:underline truncate flex-1"
+              :title="scrapedSourceUrl"
+            >{{ scrapedSourceUrl }}</a>
+          </section>
+
           <!-- Video Details -->
           <section class="bg-white rounded-2xl p-6 border border-gray-200">
             <h2 class="text-xl font-bold font-serif mb-5">Video Details</h2>
@@ -519,18 +856,18 @@ function handleCancel() {
                   >Full Video</button>
                   <button
                     class="px-5 py-1.5 rounded-full text-sm font-semibold transition border"
-                    :class="form.video_type === 'scene'
-                      ? 'bg-violet-600 border-violet-500 text-white'
-                      : 'bg-transparent border-gray-200 text-gray-500 hover:border-violet-500'"
-                    @click="form.video_type = 'scene'"
-                  >Scene</button>
-                  <button
-                    class="px-5 py-1.5 rounded-full text-sm font-semibold transition border"
                     :class="form.video_type === 'picture'
                       ? 'bg-pink-600 border-pink-500 text-white'
                       : 'bg-transparent border-gray-200 text-gray-500 hover:border-pink-500'"
                     @click="form.video_type = 'picture'; form.parent_video_id = null; form.scene_number = ''; selectedParentVideo = null"
                   >Picture Set</button>
+                  <button
+                    class="px-5 py-1.5 rounded-full text-sm font-semibold transition border"
+                    :class="form.video_type === 'scene'
+                      ? 'bg-violet-600 border-violet-500 text-white'
+                      : 'bg-transparent border-gray-200 text-gray-500 hover:border-violet-500'"
+                    @click="form.video_type = 'scene'"
+                  >Scene</button>
                 </div>
               </div>
 
@@ -591,7 +928,8 @@ function handleCancel() {
               </div>
               <div class="flex items-center gap-4">
                 <label class="w-36 text-sm text-[#1a3a6e] shrink-0">Year of Production</label>
-                <div class="flex-1"><AutocompleteInput v-model="form.year_of_production" :options="YEAR_OPTIONS" placeholder="e.g. 2024" /></div>
+                <input v-model="form.year_of_production" type="number" min="1900" max="2099" placeholder="e.g. 2024"
+                  class="flex-1 px-4 py-2 rounded-lg bg-[#F0F4FF] border border-gray-200 text-sm text-[#111111] placeholder-gray-400 outline-none focus:border-[#0B3D91] transition" />
               </div>
               <div class="flex items-center gap-4">
                 <label class="w-36 text-sm text-[#1a3a6e] shrink-0">Director</label>
@@ -610,7 +948,7 @@ function handleCancel() {
               </div>
               <div class="flex items-center gap-4">
                 <label class="w-36 text-sm text-[#1a3a6e] shrink-0">Distributor</label>
-                <div class="flex-1"><AutocompleteInput v-model="form.distributor" :options="autocompleteOptions.distributor"/></div>
+                <div class="flex-1"><AutocompleteInput v-model="form.distributor" :options="autocompleteOptions.distributor" /></div>
               </div>
               <div class="flex items-center gap-4">
                 <label class="w-36 text-sm text-[#1a3a6e] shrink-0">Topic</label>
@@ -619,6 +957,11 @@ function handleCancel() {
               <div class="flex items-start gap-4">
                 <label class="w-36 text-sm text-[#1a3a6e] shrink-0 pt-2">Description</label>
                 <textarea v-model="form.description" rows="3" placeholder="Video description"
+                  class="flex-1 px-4 py-2 rounded-lg bg-[#F0F4FF] border border-gray-200 text-sm text-[#111111] placeholder-gray-400 outline-none focus:border-[#0B3D91] transition resize-none" />
+              </div>
+              <div class="flex items-start gap-4">
+                <label class="w-36 text-sm text-[#1a3a6e] shrink-0 pt-2">Synopsis</label>
+                <textarea v-model="form.synopsis" rows="4" placeholder="Plot synopsis or scene summary"
                   class="flex-1 px-4 py-2 rounded-lg bg-[#F0F4FF] border border-gray-200 text-sm text-[#111111] placeholder-gray-400 outline-none focus:border-[#0B3D91] transition resize-none" />
               </div>
             </div>
@@ -721,25 +1064,35 @@ function handleCancel() {
                 </div>
               </div>
 
-              <div class="flex items-center gap-4">
-                <label class="w-36 text-sm text-[#1a3a6e] shrink-0">Local Cover Path</label>
-                <div class="flex-1 flex gap-2">
-                  <input :value="form.local_thumbnail_path || ''" readonly placeholder="Select local cover image..."
-                    class="flex-1 px-4 py-2 rounded-lg bg-[#F0F4FF] border border-gray-200 text-sm text-[#111111] placeholder-gray-400 outline-none truncate" />
+              <div class="flex items-start gap-4">
+                <label class="w-36 text-sm text-[#1a3a6e] shrink-0 pt-2">Cover Images</label>
+                <div class="flex-1">
+                  <div v-if="coverImages.length" class="flex flex-wrap gap-2 mb-3">
+                    <div v-for="(img, i) in coverImages" :key="i" class="relative group shrink-0">
+                      <div
+                        class="w-20 h-28 rounded-lg overflow-hidden bg-gray-100 border-2 transition"
+                        :class="i === 0 ? 'border-[#0B3D91]' : 'border-gray-200'"
+                      >
+                        <img :src="toFileUrl(img.localPath)" class="w-full h-full object-cover" />
+                      </div>
+                      <span v-if="i === 0" class="absolute top-1 left-1 text-[9px] font-bold bg-[#0B3D91] text-white px-1 py-0.5 rounded leading-none">PRIMARY</span>
+                      <button
+                        class="absolute top-1 right-1 w-5 h-5 bg-red-500 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition"
+                        @click="removeCover(i)"
+                      >
+                        <svg class="w-3 h-3 text-white" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12"/></svg>
+                      </button>
+                    </div>
+                  </div>
                   <button
-                    v-if="form.local_thumbnail_path"
-                    class="px-3 py-2 bg-red-500 hover:bg-red-600 text-white text-sm font-semibold rounded-lg transition shrink-0"
-                    title="Remove cover path"
-                    @click="form.local_thumbnail_path = null"
+                    class="px-4 py-2 bg-[#0F7B0F] hover:bg-[#0a6a0a] text-white text-sm font-semibold rounded-lg transition flex items-center gap-2 disabled:opacity-60"
+                    :disabled="addingCovers"
+                    @click="addCovers"
                   >
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12" /></svg>
+                    <svg v-if="addingCovers" class="w-4 h-4 animate-spin" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 12a8 8 0 018-8"/></svg>
+                    {{ addingCovers ? 'Copying...' : coverImages.length ? '+ Add More Covers' : 'Select Cover Images...' }}
                   </button>
-                  <button
-                    class="px-4 py-2 bg-[#0F7B0F] hover:bg-[#0a6a0a] text-white text-sm font-semibold rounded-lg transition shrink-0"
-                    @click="pickThumbnail"
-                  >
-                    Select File...
-                  </button>
+                  <p v-if="coverImages.length > 1" class="text-xs text-gray-400 mt-1.5">First image is the primary cover shown in the library.</p>
                 </div>
               </div>
             </div>
@@ -751,7 +1104,7 @@ function handleCancel() {
             <div class="space-y-4">
               <div class="flex items-center gap-4">
                 <label class="w-36 text-sm text-[#1a3a6e] shrink-0">Location</label>
-                <div class="flex-1"><AutocompleteInput v-model="form.location" :options="autocompleteOptions.location"/></div>
+                <input v-model="form.location" type="text" placeholder="Enter location..." class="flex-1 px-3 py-2 rounded-lg border border-gray-300 text-sm text-[#111111] focus:outline-none focus:border-[#0B3D91] transition" />
               </div>
               <div class="flex items-center gap-4">
                 <label class="w-36 text-sm text-[#1a3a6e] shrink-0">Ethnicity</label>
@@ -805,83 +1158,121 @@ function handleCancel() {
           
         </div>
 
-        <!-- Right Column - Select Performers -->
-        <aside class="w-96 bg-white rounded-2xl p-6 border border-gray-200 overflow-y-auto shrink-0 flex flex-col">
-          <h2 class="text-xl font-bold font-serif mb-4">Select Performers</h2>
+        <!-- Right Column - Player + Select Performers -->
+        <aside class="w-96 bg-white rounded-2xl border border-gray-200 shrink-0 flex flex-col overflow-hidden">
+
+          <!-- Inline Video Player -->
+          <div v-if="showVideoPanel && form.local_video_path && form.video_type !== 'picture'"
+            class="shrink-0 bg-black border-b border-gray-800 relative"
+          >
+            <!-- Unsupported format warning (before error) -->
+            <div v-if="miniPlayerMaybeUnsupported && !miniPlayerCodecError"
+              class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-amber-950/80 z-10 p-3 text-center"
+              style="aspect-ratio: 16/9; max-height: 216px"
+            >
+              <span class="text-amber-300 text-xs font-medium">This format may not play in the built-in player.</span>
+              <button
+                @click="openMiniPlayerExternal"
+                class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-white text-xs font-semibold transition"
+              >Open in External Player</button>
+            </div>
+            <!-- Codec error overlay -->
+            <div v-if="miniPlayerCodecError"
+              class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-amber-950/90 z-10 p-3 text-center"
+              style="aspect-ratio: 16/9; max-height: 216px"
+            >
+              <span class="text-amber-300 text-xs font-medium">Format not supported by the built-in player.</span>
+              <button
+                @click="openMiniPlayerExternal"
+                class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-white text-xs font-semibold transition"
+              >Open in External Player</button>
+            </div>
+            <video
+              ref="miniPlayerEl"
+              :key="form.local_video_path"
+              :src="toFileUrl(form.local_video_path)"
+              controls
+              class="w-full outline-none"
+              style="aspect-ratio: 16/9; max-height: 216px"
+              @error="handleMiniPlayerError"
+              @loadedmetadata="handleMiniPlayerLoaded"
+              @timeupdate="handleMiniPlayerTimeUpdate"
+            />
+          </div>
+
+          <div class="p-6 flex flex-col flex-1 overflow-hidden min-h-0">
+          <div class="flex items-center justify-between mb-4">
+            <h2 class="text-xl font-bold font-serif">Select Performers</h2>
+            <span class="text-xs text-gray-400">{{ selectedActresses.length }} selected</span>
+          </div>
 
           <!-- Search -->
           <input
             v-model="actressSearch"
             type="text"
             placeholder="Search performers..."
-            class="w-full px-4 py-2 rounded-lg bg-[#F0F4FF] border border-gray-200 text-sm text-[#111111] placeholder-gray-400 outline-none focus:border-[#0B3D91] transition mb-3"
+            class="w-full px-4 py-2 rounded-lg bg-[#F0F4FF] border border-gray-200 text-sm text-[#111111] placeholder-gray-400 outline-none focus:border-[#0B3D91] transition mb-3 shrink-0"
           />
 
-          <!-- Dropdown results -->
-          <div v-if="actressSearch" class="bg-[#F0F4FF] border border-gray-200 rounded-lg mb-3 overflow-hidden">
-            <div class="max-h-40 overflow-y-auto">
-              <button
-                v-for="performer in filteredPerformers"
-                :key="performer.id"
-                class="w-full flex items-center gap-3 px-3 py-2 hover:bg-blue-50 transition text-left"
-                @click="addActress(performer)"
-              >
-                <div class="w-8 h-8 rounded-full bg-[#0B3D91] flex items-center justify-center text-xs font-bold shrink-0 overflow-hidden">
-                  <img v-if="performer.profile_image_path" :src="performer.profile_image_path" class="w-full h-full object-cover" />
-                  <span v-else class="text-white">{{ performer.name?.charAt(0).toUpperCase() }}</span>
-                </div>
-                <span class="text-sm text-[#111111] truncate">{{ performer.name }}</span>
-              </button>
-            </div>
+          <!-- Unified checklist -->
+          <div class="flex-1 overflow-y-auto flex flex-col gap-1.5 min-h-0">
+            <p v-if="displayedPerformers.length === 0 && !actressSearch" class="text-sm text-gray-400 text-center py-6">
+              No performers selected. Search to add.
+            </p>
+            <p v-else-if="displayedPerformers.length === 0 && actressSearch" class="text-sm text-gray-400 text-center py-4">
+              No results for "{{ actressSearch }}"
+            </p>
+
+            <label
+              v-for="performer in displayedPerformers"
+              :key="performer.id"
+              :class="[
+                'flex items-center gap-3 px-3 py-2 rounded-lg border cursor-pointer transition select-none',
+                selectedIds.has(performer.id)
+                  ? 'bg-blue-50 border-[#0B3D91]/30 hover:bg-blue-100'
+                  : 'bg-[#F0F4FF] border-gray-100 hover:bg-blue-50'
+              ]"
+            >
+              <input
+                type="checkbox"
+                :checked="selectedIds.has(performer.id)"
+                @change="togglePerformer(performer)"
+                class="w-4 h-4 accent-[#0B3D91] shrink-0"
+              />
+              <div class="w-8 h-8 rounded-full bg-[#0B3D91] flex items-center justify-center text-xs font-bold shrink-0 overflow-hidden">
+                <img v-if="performer.profile_image_path" :src="performer.profile_image_path" class="w-full h-full object-cover" />
+                <span v-else class="text-white">{{ performer.name?.charAt(0).toUpperCase() }}</span>
+              </div>
+              <span class="flex-1 text-sm text-[#111111] truncate">{{ performer.name }}</span>
+            </label>
+
+            <!-- Quick-add new performer when name not found -->
             <button
-              class="w-full flex items-center gap-3 px-3 py-2 border-t border-gray-100 hover:bg-emerald-900/30 transition text-left disabled:opacity-50"
+              v-if="actressSearch && !allPerformers.some(p => p.name.toLowerCase() === actressSearch.toLowerCase())"
+              class="flex items-center gap-3 px-3 py-2 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 transition text-left disabled:opacity-50 shrink-0"
               :disabled="addingQuickActress"
               @click="addQuickActress"
             >
-              <div class="w-8 h-8 rounded-full bg-emerald-700/40 border border-emerald-500/40 flex items-center justify-center shrink-0">
-                <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+              <div class="w-8 h-8 rounded-full bg-emerald-100 border border-emerald-400 flex items-center justify-center shrink-0">
+                <svg class="w-4 h-4 text-emerald-600" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
                 </svg>
               </div>
-              <span class="text-sm text-emerald-300 font-medium">
+              <span class="text-sm text-emerald-700 font-medium">
                 {{ addingQuickActress ? 'Adding...' : `Add "${actressSearch}" as new performer` }}
               </span>
             </button>
           </div>
 
-          <!-- Selected performers -->
-          <div class="flex-1">
-            <p v-if="selectedActresses.length === 0" class="text-sm text-gray-400 text-center py-6">
-              No performers selected.<br/>Search above to add.
-            </p>
-            <div class="flex flex-col gap-2">
-              <div
-                v-for="actress in selectedActresses"
-                :key="actress.id"
-                class="flex items-center gap-3 px-3 py-2 bg-[#F0F4FF] rounded-lg border border-gray-100"
-              >
-                <div class="w-8 h-8 rounded-full bg-[#0B3D91] flex items-center justify-center text-xs font-bold shrink-0 overflow-hidden">
-                  <img v-if="actress.profile_image_path" :src="actress.profile_image_path" class="w-full h-full object-cover" />
-                  <span v-else class="text-white">{{ actress.name?.charAt(0).toUpperCase() }}</span>
-                </div>
-                <span class="flex-1 text-sm text-[#111111] truncate">{{ actress.name }}</span>
-                <button class="text-gray-400 hover:text-red-400 transition" @click="removeActress(actress.id)">
-                  <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
-              </div>
-            </div>
-          </div>
-
           <!-- Update Button -->
           <button
-            class="w-full mt-6 py-3 bg-[#0F7B0F] hover:bg-[#0a6a0a] disabled:opacity-50 text-white font-semibold rounded-xl transition"
+            class="w-full mt-4 py-3 bg-[#0F7B0F] hover:bg-[#0a6a0a] disabled:opacity-50 text-white font-semibold rounded-xl transition shrink-0"
             :disabled="saving"
             @click="handleSave"
           >
             {{ saving ? 'Saving...' : 'Update Media' }}
           </button>
+          </div>
         </aside>
       </div>
     </div>

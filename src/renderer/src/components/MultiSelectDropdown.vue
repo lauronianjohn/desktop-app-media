@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 
 const props = defineProps({
   modelValue: { type: Array, default: () => [] },
@@ -12,12 +12,17 @@ const emit = defineEmits(['update:modelValue'])
 const open = ref(false)
 const search = ref('')
 const container = ref(null)
+const inputEl = ref(null)
 
 function onOutsideClick(e) {
-  if (container.value && !container.value.contains(e.target)) open.value = false
+  if (container.value && !e.composedPath().includes(container.value)) open.value = false
 }
 onMounted(() => document.addEventListener('mousedown', onOutsideClick))
 onUnmounted(() => document.removeEventListener('mousedown', onOutsideClick))
+
+const sortedSelected = computed(() =>
+  [...props.modelValue].sort((a, b) => a.localeCompare(b))
+)
 
 const filtered = computed(() => {
   const q = search.value.toLowerCase().trim()
@@ -27,15 +32,17 @@ const filtered = computed(() => {
 })
 
 function select(opt) {
-  emit('update:modelValue', [...props.modelValue, opt])
+  emit('update:modelValue', [...props.modelValue, opt].sort((a, b) => a.localeCompare(b)))
   search.value = ''
+  nextTick(() => inputEl.value?.focus())
 }
 
 function addCustom() {
   const val = search.value.trim()
   if (!val || props.modelValue.includes(val)) { search.value = ''; return }
-  emit('update:modelValue', [...props.modelValue, val])
+  emit('update:modelValue', [...props.modelValue, val].sort((a, b) => a.localeCompare(b)))
   search.value = ''
+  nextTick(() => inputEl.value?.focus())
 }
 
 function remove(opt) {
@@ -54,7 +61,7 @@ function onKeydown(e) {
   <div ref="container" class="relative">
     <div v-if="modelValue.length" class="flex flex-wrap gap-1 mb-1.5">
       <span
-        v-for="val in modelValue" :key="val"
+        v-for="val in sortedSelected" :key="val"
         class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-[#0B3D91]/10 text-[#0B3D91] border border-[#0B3D91]/20"
       >
         {{ val }}
@@ -62,6 +69,7 @@ function onKeydown(e) {
       </span>
     </div>
     <input
+      ref="inputEl"
       v-model="search"
       type="text"
       :placeholder="placeholder"
@@ -70,7 +78,7 @@ function onKeydown(e) {
       @keydown="onKeydown"
     />
     <div
-      v-if="open && (filtered.length > 0 || (allowCustom && search.trim()))"
+      v-if="open"
       class="absolute z-50 top-full mt-1 left-0 right-0 bg-white border border-gray-200 rounded-lg shadow-xl max-h-48 overflow-y-auto"
     >
       <button
@@ -89,6 +97,12 @@ function onKeydown(e) {
       >
         {{ opt }}
       </button>
+      <div
+        v-if="filtered.length === 0 && !(allowCustom && search.trim())"
+        class="px-3 py-2 text-sm text-gray-400"
+      >
+        {{ modelValue.length === options.length && options.length > 0 ? 'All options selected' : 'No results' }}
+      </div>
     </div>
   </div>
 </template>

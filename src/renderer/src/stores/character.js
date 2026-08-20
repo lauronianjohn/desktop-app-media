@@ -48,8 +48,7 @@ export const useCharacterStore = defineStore('character', () => {
     piercings: [],
     breastSizes: [],
     birthday: '',
-    activeYearFrom: '',
-    activeYearTo: '',
+    activeYears: [],
     gender: '',
     genderCustom: ''
   })
@@ -91,8 +90,7 @@ export const useCharacterStore = defineStore('character', () => {
     details.birthday = ''
     details.ethnicity = ''
     details.hairColor = []
-    details.activeYearFrom = ''
-    details.activeYearTo = ''
+    details.activeYears = []
     details.gender = ''
     details.genderCustom = ''
   }

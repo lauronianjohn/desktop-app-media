@@ -1,37 +1,16 @@
 <script setup>
-import { ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { useAuthStore } from '../stores/auth'
 
-const props = defineProps({
+defineProps({
   title: { type: String, default: 'Home' },
   showAdd: { type: Boolean, default: false },
   addLabel: { type: String, default: 'Add Media' },
-  searchRedirect: { type: Boolean, default: false },
   showBack: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['add', 'search'])
+defineEmits(['add'])
 
 const router = useRouter()
-const auth = useAuthStore()
-const searchQuery = ref('')
-
-function onSearchKeydown(e) {
-  if (e.key === 'Enter' && searchQuery.value.trim()) {
-    if (props.searchRedirect) {
-      router.push({ name: 'Media', query: { q: searchQuery.value.trim() } })
-    } else {
-      emit('search', searchQuery.value.trim())
-    }
-  }
-}
-
-function onSearchInput() {
-  if (!props.searchRedirect) {
-    emit('search', searchQuery.value)
-  }
-}
 </script>
 
 <template>
@@ -79,16 +58,6 @@ function onSearchInput() {
 
     </div>
 
-    <!-- User Profile -->
-    <div class="flex items-center gap-3">
-      <div class="text-right">
-        <p class="text-base font-medium text-[#111111]">{{ auth.user?.firstname || auth.user?.name || 'User' }}</p>
-        <p class="text-sm text-gray-500">{{ auth.user?.email || '' }}</p>
-      </div>
-      <div class="w-11 h-11 rounded-full bg-[#0B3D91] flex items-center justify-center text-base font-bold text-white">
-        {{ (auth.user?.firstname || auth.user?.name || 'U').charAt(0).toUpperCase() }}
-      </div>
-    </div>
   </header>
 
 </template>

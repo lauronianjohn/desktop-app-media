@@ -7,7 +7,8 @@ import { getDatabase, closeDatabase } from './database/index.js'
 import { registerDatabaseHandlers } from './ipc/databaseHandlers.js'
 import { registerSceneHandlers } from './ipc/sceneHandlers.js'
 import { lensSearch } from './imageLensSearch.js'
-import { searchPerformer, scrapePerformerByUrl, scrapeIafdTitle } from './performerScraper.js'
+import { searchPerformer, scrapePerformerByUrl, scrapeIafdTitle, searchIafdTitles } from './performerScraper.js'
+import { scrapeAfdbPerformerByUrl, scrapeAfdbTitle } from './afdbScraper.js'
 
 function createWindow() {
   // Create the browser window.
@@ -25,6 +26,7 @@ function createWindow() {
   })
 
   mainWindow.on('ready-to-show', () => {
+    mainWindow.maximize()
     mainWindow.show()
   })
 
@@ -41,6 +43,9 @@ function createWindow() {
     mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
   }
 }
+
+// Enable HEVC/H.265 decoding via the platform media framework (Windows 11 has built-in support)
+app.commandLine.appendSwitch('enable-features', 'PlatformHEVCDecoderSupport')
 
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
@@ -75,10 +80,13 @@ app.whenReady().then(() => {
   // IPC test
   ipcMain.on('ping', () => console.log('pong'))
 
+  ipcMain.handle('app:quit', () => app.quit())
+  ipcMain.handle('open-external-url', (_event, url) => shell.openExternal(url))
+
   // Set window title from renderer
   ipcMain.handle('set-title', (_, title) => {
     const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0]
-    if (win) win.setTitle(title || 'Adult Entertainment Library')
+    if (win) win.setTitle(title || 'Media Library')
   })
 
   // Initialize database and register IPC handlers
@@ -115,8 +123,11 @@ app.whenReady().then(() => {
     }
   })
 
-  ipcMain.handle('performer:search', async (_event, name) => {
+  ipcMain.handle('performer:search', async (_event, name, source = 'iafd') => {
     try {
+      if (source === 'afdb') {
+        return { success: false, error: 'AFDB requires a direct URL. Switch to URL mode and paste the AFDB performer link.' }
+      }
       return await searchPerformer(name)
     } catch (err) {
       return { success: false, error: err.message }
@@ -125,7 +136,12 @@ app.whenReady().then(() => {
 
   ipcMain.handle('performer:scrape-url', async (_event, url) => {
     try {
-      return await scrapePerformerByUrl(url)
+      if (/adultfilmdatabase\.com/i.test(url)) {
+        return await scrapeAfdbPerformerByUrl(url)
+      }
+      const result = await scrapePerformerByUrl(url)
+      console.log('[scrape-url] aka:', result?.data?.aka, '| name:', result?.data?.name)
+      return result
     } catch (err) {
       return { success: false, error: err.message }
     }
@@ -133,7 +149,16 @@ app.whenReady().then(() => {
 
   ipcMain.handle('performer:scrape-title', async (_event, url) => {
     try {
+      if (/adultfilmdatabase\.com/i.test(url)) return await scrapeAfdbTitle(url)
       return await scrapeIafdTitle(url)
+    } catch (err) {
+      return { success: false, error: err.message }
+    }
+  })
+
+  ipcMain.handle('media:search-titles', async (_event, query) => {
+    try {
+      return await searchIafdTitles(query)
     } catch (err) {
       return { success: false, error: err.message }
     }
@@ -156,10 +181,19 @@ app.whenReady().then(() => {
   })
 
   // Multi-file select — returns array of paths (or empty array if canceled)
-  ipcMain.handle('select-files', async (_, filters) => {
+  ipcMain.handle('select-files', async (_, filters, defaultPath) => {
     const result = await dialog.showOpenDialog({
       properties: ['openFile', 'multiSelections'],
-      filters: filters || [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp'] }]
+      filters: filters || [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp'] }],
+      ...(defaultPath ? { defaultPath } : {})
+    })
+    return result.canceled ? [] : result.filePaths
+  })
+
+  // Multi-directory select — returns array of folder paths (or empty array if canceled)
+  ipcMain.handle('select-directories', async () => {
+    const result = await dialog.showOpenDialog({
+      properties: ['openDirectory', 'multiSelections']
     })
     return result.canceled ? [] : result.filePaths
   })
@@ -381,7 +415,7 @@ app.whenReady().then(() => {
       responseHeaders: {
         ...details.responseHeaders,
         'Content-Security-Policy': [
-          "default-src 'self'; connect-src 'self' http://13.229.60.173 http://13.229.60.173/* https://*.amazonaws.com; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: file: http: https:; media-src 'self' blob: file: http: https:; font-src 'self' data:"
+          "default-src 'self'; connect-src 'self' http://13.229.60.173 http://13.229.60.173/* http://63.178.63.34 http://63.178.63.34/* https://*.amazonaws.com; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: file: http: https:; media-src 'self' blob: file: http: https:; font-src 'self' data:"
         ]
       }
     })

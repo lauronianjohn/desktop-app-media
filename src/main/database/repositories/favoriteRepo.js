@@ -82,5 +82,10 @@ export function bulkInsertPerformers(userId, items) {
       stmt.run(userId, item.performer_id || item.id, item.created_at || new Date().toISOString())
     }
   })
-  transaction(items)
+  db.pragma('foreign_keys = OFF')
+  try {
+    transaction(items)
+  } finally {
+    db.pragma('foreign_keys = ON')
+  }
 }

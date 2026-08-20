@@ -1,10 +1,13 @@
 <script setup>
-import { onMounted } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { syncProgress, fullSync } from '../services/syncService.js'
 import { startSyncOrchestrator } from '../services/syncOrchestrator.js'
 
 const router = useRouter()
+const showOfflineButton = ref(false)
+const manualOffline = ref(false)
+let offlineTimer = null
 
 const stepLabels = {
   categories: 'Installing categories...',
@@ -23,27 +26,50 @@ const stepIcons = {
 }
 
 onMounted(async () => {
+  offlineTimer = setTimeout(() => {
+    // Only show the offline button if no progress has been made — if percent > 0 the server is reachable
+    if (syncProgress.percent === 0) showOfflineButton.value = true
+  }, 5000)
   await fullSync()
-  startSyncOrchestrator()
-  router.replace({ name: 'Welcome' })
+  clearTimeout(offlineTimer)
+  if (!manualOffline.value) {
+    startSyncOrchestrator()
+    router.replace({ name: 'Welcome' })
+  }
 })
 
-const retry = async () => {
-  await fullSync()
+onUnmounted(() => {
+  clearTimeout(offlineTimer)
+})
+
+const goOffline = () => {
+  manualOffline.value = true
   startSyncOrchestrator()
   router.replace({ name: 'Welcome' })
+}
+
+const retry = async () => {
+  showOfflineButton.value = false
+  manualOffline.value = false
+  offlineTimer = setTimeout(() => { showOfflineButton.value = true }, 5000)
+  await fullSync()
+  clearTimeout(offlineTimer)
+  if (!manualOffline.value) {
+    startSyncOrchestrator()
+    router.replace({ name: 'Welcome' })
+  }
 }
 </script>
 
 <template>
-  <div class="min-h-screen w-full bg-white flex flex-col items-center justify-center relative overflow-hidden select-none">
+  <div class="min-h-screen w-full flex flex-col items-center justify-center relative overflow-hidden select-none">
 
     <div class="relative z-10 w-full max-w-xl px-8 flex flex-col items-center gap-10">
 
       <!-- Title -->
       <div class="text-center">
         <h1 class="text-[#111111] text-4xl font-bold italic font-serif tracking-widest mb-2">
-          Adult Entertainment Library
+          Media Library
         </h1>
         <p class="text-gray-400 text-sm tracking-widest uppercase">
           {{ syncProgress.error ? 'Installation Failed' : (syncProgress.percent === 100 ? 'Ready' : 'Installing Content') }}
@@ -120,6 +146,17 @@ const retry = async () => {
           @click="retry"
         >
           Retry Installation
+        </button>
+      </div>
+
+      <!-- Offline escape hatch — shown after 5 s if sync hasn't finished -->
+      <div v-if="showOfflineButton && syncProgress.percent < 100" class="w-full flex flex-col items-center gap-2">
+        <p class="text-xs text-gray-400">Server is not responding. You can continue offline.</p>
+        <button
+          class="w-full py-3 border border-gray-300 hover:border-gray-400 text-gray-600 hover:text-gray-800 font-semibold rounded-lg transition"
+          @click="goOffline"
+        >
+          Continue in Offline Mode
         </button>
       </div>
 

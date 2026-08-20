@@ -12,8 +12,11 @@ import EditActress from '../pages/EditActress.vue'
 import Settings from '../pages/Settings.vue'
 import MediaIdentifier from '../pages/MediaIdentifier.vue'
 import Scraper from '../pages/Scraper.vue'
+import AddContent from '../pages/AddContent.vue'
 import SyncScreen from '../pages/SyncScreen.vue'
-import VideoPlayer from '../pages/VideoPlayer.vue'
+import SceneCutter from '../pages/SceneCutter.vue'
+import BulkAddMedia from '../pages/BulkAddMedia.vue'
+import BulkAddPictureSets from '../pages/BulkAddPictureSets.vue'
 
 const routes = [
   {
@@ -82,12 +85,6 @@ const routes = [
     meta: { requiresAuth: true }
   },
   {
-    path: '/player/:id',
-    name: 'VideoPlayer',
-    component: VideoPlayer,
-    meta: { requiresAuth: true }
-  },
-  {
     path: '/media-identifier',
     name: 'MediaIdentifier',
     component: MediaIdentifier,
@@ -97,6 +94,30 @@ const routes = [
     path: '/scraper',
     name: 'Scraper',
     component: Scraper,
+    meta: { requiresAuth: true }
+  },
+  {
+    path: '/add',
+    name: 'AddContent',
+    component: AddContent,
+    meta: { requiresAuth: true }
+  },
+  {
+    path: '/scene-cutter/:id',
+    name: 'SceneCutter',
+    component: SceneCutter,
+    meta: { requiresAuth: true }
+  },
+  {
+    path: '/media/bulk-add',
+    name: 'BulkAddMedia',
+    component: BulkAddMedia,
+    meta: { requiresAuth: true }
+  },
+  {
+    path: '/media/bulk-add-pictures',
+    name: 'BulkAddPictureSets',
+    component: BulkAddPictureSets,
     meta: { requiresAuth: true }
   }
 ]

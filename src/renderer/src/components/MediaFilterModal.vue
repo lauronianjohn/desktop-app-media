@@ -1,12 +1,21 @@
 <script setup>
-import { reactive, ref, watch, onMounted } from 'vue'
+import { reactive, ref, computed, watch, onMounted } from 'vue'
 import { mediaOptions } from '../constants/mediaOptions'
 import { useMediaPath } from '../composables/useMediaPath.js'
 import MultiSelectDropdown from './MultiSelectDropdown.vue'
 import VideoModal from './VideoModal.vue'
+import VideoPlayerModal from './VideoPlayerModal.vue'
 
 const { resolveImagePath } = useMediaPath()
-const emit = defineEmits(['close', 'apply'])
+const emit = defineEmits(['close', 'apply', 'edit'])
+
+const osThumbnails = reactive({})
+async function loadOsThumbnail(video) {
+  if (!video?.local_video_path || video.video_type === 'picture') return
+  if (osThumbnails[video.id] !== undefined) return
+  osThumbnails[video.id] = null
+  try { osThumbnails[video.id] = await window.api.getVideoThumbnail(video.local_video_path) } catch {}
+}
 
 const filters = reactive({
   mediaType: '',
@@ -17,12 +26,12 @@ const filters = reactive({
   distributors: [],
   clothings: [],
   locations: [],
+  countries: [],
   interracial: false,
   lesbian: false,
   castScenes: [],
   cumshotLocations: [],
   keywords: [],
-  dateAdded: '',
 })
 
 
@@ -36,12 +45,12 @@ function reset() {
     distributors: [],
     clothings: [],
     locations: [],
+    countries: [],
     interracial: false,
     lesbian: false,
     castScenes: [],
     cumshotLocations: [],
     keywords: [],
-    dateAdded: '',
   })
 }
 
@@ -56,17 +65,21 @@ async function apply() {
     distributors: [...filters.distributors],
     clothings: [...filters.clothings],
     locations: [...filters.locations],
+    countries: [...filters.countries],
     interracial: filters.interracial,
     lesbian: filters.lesbian,
     castScenes: [...filters.castScenes],
     cumshotLocations: [...filters.cumshotLocations],
     keywords: [...filters.keywords],
-    dateAdded: filters.dateAdded,
   })
 }
 
 const previewVideos = ref([])
 const previewLoading = ref(false)
+const previewPage = ref(1)
+const previewTotal = ref(0)
+const previewPerPage = 18
+const previewTotalPages = computed(() => Math.max(1, Math.ceil(previewTotal.value / previewPerPage)))
 
 function buildPreviewFilters() {
   return {
@@ -78,22 +91,29 @@ function buildPreviewFilters() {
     distributor: filters.distributors.length ? filters.distributors.join(',') : undefined,
     clothing: filters.clothings.length ? filters.clothings.join(',') : undefined,
     location: filters.locations.length ? filters.locations.join(',') : undefined,
+    country_of_origin: filters.countries.length ? filters.countries.join(',') : undefined,
     interracial: filters.interracial || undefined,
     lesbian: filters.lesbian || undefined,
     cast_scene: filters.castScenes.length ? filters.castScenes.join(',') : undefined,
     cumshot_location: filters.cumshotLocations.length ? filters.cumshotLocations.join(',') : undefined,
     keywords: filters.keywords.length ? filters.keywords.join(',') : undefined,
-    date_added: filters.dateAdded || undefined,
-    limit: 18
+    limit: previewPerPage,
+    offset: (previewPage.value - 1) * previewPerPage
   }
 }
 
 async function loadPreview() {
   previewLoading.value = true
   try {
-    previewVideos.value = await window.db.videos.getAll(buildPreviewFilters())
+    const [videos, total] = await Promise.all([
+      window.db.videos.getAll(buildPreviewFilters()),
+      window.db.videos.count(buildPreviewFilters())
+    ])
+    previewVideos.value = videos
+    previewTotal.value = total
   } catch {
     previewVideos.value = []
+    previewTotal.value = 0
   } finally {
     previewLoading.value = false
   }
@@ -105,16 +125,18 @@ const distributorOptions = ref([])
 const topicOptions = ref([])
 const clothingOptions = ref([])
 const keywordOptions = ref([])
+const countryOptions = ref([])
 
 onMounted(async () => {
   try {
-    const [studios, locs, dists, topics, clothings, keywords] = await Promise.all([
+    const [studios, locs, dists, topics, clothings, keywords, countries] = await Promise.all([
       window.db.studios.getAll({ limit: 99999 }),
-      window.db.videos.getDistinctValues('distributor'),
       window.db.videos.getDistinctValues('location'),
+      window.db.videos.getDistinctValues('distributor'),
       window.db.videos.getDistinctValues('topic'),
       window.db.videos.getDistinctValues('clothing'),
       window.db.videos.getDistinctKeywords(),
+      window.db.videos.getDistinctValues('country_of_origin'),
     ])
     studioOptions.value = studios.map(s => s.name).filter(Boolean).sort((a, b) => a.localeCompare(b))
     locationOptions.value = locs
@@ -122,14 +144,44 @@ onMounted(async () => {
     topicOptions.value = topics
     clothingOptions.value = clothings
     keywordOptions.value = keywords
+    countryOptions.value = countries
   } catch {}
 })
 
 const selectedVideo = ref(null)
+const playingVideoId = ref(null)
+const playingVideo = ref(null)
+const showVideoPlayer = ref(false)
+
+function onPlayVideo(id, video) {
+  playingVideoId.value = id
+  playingVideo.value = video
+  showVideoPlayer.value = true
+}
+
+function onPlayerClose() {
+  showVideoPlayer.value = false
+  if (playingVideo.value) {
+    selectedVideo.value = playingVideo.value
+  }
+}
+
+function onEditVideo(id) {
+  selectedVideo.value = null
+  emit('edit', id)
+}
 
 const props = defineProps({
   show: { type: Boolean, default: false },
   initialFilters: { type: Object, default: null },
+  initialVideoId: { type: Number, default: null },
+})
+
+watch(() => props.initialVideoId, async (id) => {
+  if (id) {
+    const video = await window.db.videos.getById(id)
+    if (video) selectedVideo.value = video
+  }
 })
 watch(() => props.show, (val) => {
   if (val) {
@@ -143,17 +195,20 @@ watch(() => props.show, (val) => {
         distributors: [...(props.initialFilters.distributors || [])],
         clothings: [...(props.initialFilters.clothings || [])],
         locations: [...(props.initialFilters.locations || [])],
+        countries: [...(props.initialFilters.countries || [])],
         interracial: props.initialFilters.interracial || false,
         lesbian: props.initialFilters.lesbian || false,
         castScenes: [...(props.initialFilters.castScenes || [])],
         cumshotLocations: [...(props.initialFilters.cumshotLocations || [])],
         keywords: [...(props.initialFilters.keywords || [])],
-        dateAdded: props.initialFilters.dateAdded || '',
       })
     }
     loadPreview()
   }
 }, { immediate: true })
+
+watch(filters, () => { previewPage.value = 1; loadPreview() }, { deep: true })
+watch(previewPage, loadPreview)
 </script>
 
 <template>
@@ -184,8 +239,8 @@ watch(() => props.show, (val) => {
                 <select v-model="filters.mediaType" class="w-full px-3 py-2 rounded-lg bg-white border border-gray-200 text-sm text-[#111111] outline-none focus:border-[#0B3D91] transition">
                   <option value="">All types</option>
                   <option value="full">Full Videos</option>
-                  <option value="scene">Scenes</option>
                   <option value="picture">Picture Sets</option>
+                  <option value="scene">Scenes</option>
                 </select>
               </div>
 
@@ -204,7 +259,7 @@ watch(() => props.show, (val) => {
               <!-- Location -->
               <div>
                 <label class="block text-sm font-medium text-[#1a3a6e] mb-1">Location</label>
-                <MultiSelectDropdown v-model="filters.distributors" :options="locationOptions" :allow-custom="true" placeholder="Search location..." />
+                <MultiSelectDropdown v-model="filters.locations" :options="locationOptions" :allow-custom="true" placeholder="Search location..." />
               </div>
 
               <!-- Ethnicity -->
@@ -225,10 +280,16 @@ watch(() => props.show, (val) => {
                 <MultiSelectDropdown v-model="filters.clothings" :options="clothingOptions" :allow-custom="true" placeholder="Search clothing..." />
               </div>
 
+              <!-- Country of Origin -->
+              <div>
+                <label class="block text-sm font-medium text-[#1a3a6e] mb-1">Country of Origin</label>
+                <MultiSelectDropdown v-model="filters.countries" :options="countryOptions" :allow-custom="true" placeholder="Search country..." />
+              </div>
+
               <!-- Distributor -->
               <div>
                 <label class="block text-sm font-medium text-[#1a3a6e] mb-1">Distributor</label>
-                <MultiSelectDropdown v-model="filters.locations" :options="distributorOptions" :allow-custom="true" placeholder="Search distributor..." />
+                <MultiSelectDropdown v-model="filters.distributors" :options="distributorOptions" :allow-custom="true" placeholder="Search distributor..." />
               </div>
 
               <!-- Cast Scene -->
@@ -261,12 +322,7 @@ watch(() => props.show, (val) => {
                 <MultiSelectDropdown v-model="filters.keywords" :options="keywordOptions" :allow-custom="true" placeholder="Search keyword..." />
               </div>
 
-              <!-- Date Added -->
-              <div>
-                <label class="block text-sm font-medium text-[#1a3a6e] mb-1">Date Added</label>
-                <input v-model="filters.dateAdded" type="date" class="w-full px-3 py-2 rounded-lg bg-white border border-gray-200 text-sm text-[#111111] outline-none focus:border-[#0B3D91] transition" />
-              </div>
-
+              <!-- Year of Production -->
               <!-- Action buttons -->
               <div class="mt-2 pt-6 border-t border-gray-200 flex items-center gap-3">
                 <button class="flex-1 py-2.5 rounded-full border border-gray-300 text-gray-500 hover:bg-gray-100 hover:text-[#111111] transition text-sm font-medium" @click="reset">Clear All</button>
@@ -279,7 +335,7 @@ watch(() => props.show, (val) => {
             <div class="flex-1 bg-[#F0F4FF] rounded-2xl border border-gray-200 overflow-hidden flex flex-col">
               <div class="flex items-center justify-between px-5 py-3 border-b border-gray-200 shrink-0">
                 <span class="text-sm font-semibold text-[#1a3a6e]">Preview</span>
-                <span class="text-xs text-gray-400">{{ previewVideos.length }} result{{ previewVideos.length !== 1 ? 's' : '' }}</span>
+                <span class="text-xs text-gray-400">{{ previewTotal }} result{{ previewTotal !== 1 ? 's' : '' }}</span>
               </div>
               <div v-if="previewLoading" class="flex-1 flex items-center justify-center">
                 <svg class="w-6 h-6 animate-spin text-[#0B3D91]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 12a8 8 0 018-8" /></svg>
@@ -291,8 +347,9 @@ watch(() => props.show, (val) => {
               <div v-else class="flex-1 overflow-y-auto p-4">
                 <div class="grid grid-cols-3 gap-3">
                   <div v-for="v in previewVideos" :key="v.id" class="bg-white rounded-xl border border-gray-200 overflow-hidden cursor-pointer hover:shadow-md transition" @click="selectedVideo = v">
-                    <div class="aspect-video bg-gray-100 overflow-hidden relative">
-                      <img v-if="v.local_thumbnail_path || v.thumbnail_path" :src="resolveImagePath(v.thumbnail_path, v.local_thumbnail_path)" :alt="v.title" class="w-full h-full object-cover" />
+                    <div class="aspect-video bg-gray-100 overflow-hidden relative" @vue:mounted="loadOsThumbnail(v)">
+                      <img v-if="osThumbnails[v.id]" :src="osThumbnails[v.id]" :alt="v.title" class="w-full h-full object-cover" />
+                      <img v-else-if="v.local_thumbnail_path || v.thumbnail_path" :src="resolveImagePath(v.thumbnail_path, v.local_thumbnail_path)" :alt="v.title" class="w-full h-full object-cover" />
                       <div v-else class="w-full h-full flex items-center justify-center bg-gray-200">
                         <svg class="w-8 h-8 text-gray-400" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
                       </div>
@@ -304,6 +361,33 @@ watch(() => props.show, (val) => {
                   </div>
                 </div>
               </div>
+              <!-- Pagination -->
+              <div v-if="previewTotalPages > 1" class="shrink-0 flex items-center justify-center gap-1 px-4 py-2 border-t border-gray-200 bg-white">
+                <button
+                  class="w-7 h-7 rounded flex items-center justify-center text-gray-400 hover:text-[#0B3D91] hover:bg-blue-50 transition disabled:opacity-30"
+                  :disabled="previewPage === 1"
+                  @click="previewPage--"
+                >
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+                </button>
+                <template v-for="p in previewTotalPages" :key="p">
+                  <button
+                    v-if="p === 1 || p === previewTotalPages || Math.abs(p - previewPage) <= 1"
+                    class="w-7 h-7 rounded text-xs font-semibold transition"
+                    :class="p === previewPage ? 'bg-[#0B3D91] text-white' : 'text-gray-500 hover:text-[#0B3D91] hover:bg-blue-50'"
+                    @click="previewPage = p"
+                  >{{ p }}</button>
+                  <span v-else-if="p === 2 && previewPage > 3" class="text-gray-400 text-xs px-1">…</span>
+                  <span v-else-if="p === previewTotalPages - 1 && previewPage < previewTotalPages - 2" class="text-gray-400 text-xs px-1">…</span>
+                </template>
+                <button
+                  class="w-7 h-7 rounded flex items-center justify-center text-gray-400 hover:text-[#0B3D91] hover:bg-blue-50 transition disabled:opacity-30"
+                  :disabled="previewPage === previewTotalPages"
+                  @click="previewPage++"
+                >
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+                </button>
+              </div>
             </div>
 
           </div>
@@ -312,7 +396,8 @@ watch(() => props.show, (val) => {
     </Transition>
   </Teleport>
 
-  <VideoModal :show="!!selectedVideo" :video="selectedVideo" @close="selectedVideo = null" />
+  <VideoModal :show="!!selectedVideo" :video="selectedVideo" @close="selectedVideo = null" @play="onPlayVideo" @edit="onEditVideo" />
+  <VideoPlayerModal :videoId="playingVideoId" :show="showVideoPlayer" @close="onPlayerClose" />
 </template>
 
 <style scoped>

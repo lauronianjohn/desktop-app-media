@@ -1,5 +1,5 @@
 appId: com.electron.app
-productName: Adult Entertainment Library
+productName: Media Library
 directories:
   buildResources: build
 files:
@@ -16,8 +16,12 @@ extraResources:
     to: ffmpeg.exe
   - from: node_modules/ffprobe-static/bin/win32/x64/ffprobe.exe
     to: ffprobe.exe
+  - from: resources/scene_detect.exe
+    to: scene_detect.exe
+    filter:
+      - "**/*"
 win:
-  executableName: Adult Entertainment Library
+  executableName: Media Library
   icon: build/icon.png
 nsis:
   artifactName: ${name}-${version}-setup.${ext}

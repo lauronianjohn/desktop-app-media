@@ -2,7 +2,8 @@ import { getDatabase } from '../index.js'
 
 export function getAll(userId, filter = 'all') {
   const db = getDatabase()
-  let sql = `SELECT wh.*, v.title, v.thumbnail_path, v.local_thumbnail_path, v.duration,
+  let sql = `SELECT wh.*, v.title, v.thumbnail_path, v.local_thumbnail_path,
+    v.video_path, v.local_video_path, v.video_type, v.duration,
     CASE WHEN v.duration > 0 THEN CAST(ROUND(wh.watch_time_seconds * 100.0 / v.duration) AS INTEGER) ELSE 0 END AS progress
     FROM watch_history wh JOIN videos v ON wh.video_id = v.id WHERE wh.user_id = ?`
   if (filter === 'in_progress') sql += ' AND wh.completed = 0 AND wh.watch_time_seconds > 0'

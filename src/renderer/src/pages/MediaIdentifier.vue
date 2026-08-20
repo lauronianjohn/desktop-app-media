@@ -81,30 +81,32 @@ function run() {
     <!-- Results -->
     <div v-if="results.length">
       <h2 class="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-3">{{ results.length }} Results Found</h2>
-      <div class="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-4">
+      <div class="flex flex-col gap-2">
         <a
           v-for="(r, i) in results"
           :key="i"
           :href="r.link"
           target="_blank"
           rel="noopener noreferrer"
-          class="bg-white rounded-xl border border-gray-200 overflow-hidden hover:border-[#0B3D91]/50 hover:shadow-md transition group flex flex-col"
+          class="bg-white rounded-xl border border-gray-200 overflow-hidden hover:border-[#0B3D91]/50 hover:shadow-md transition group flex items-center gap-4 px-4 py-3"
         >
-          <div class="aspect-video bg-gray-100 overflow-hidden">
+          <!-- Thumbnail -->
+          <div v-if="proxiedThumbs[r.thumbnail]" class="w-16 h-12 shrink-0 rounded-lg bg-gray-100 overflow-hidden">
             <img
-              v-if="proxiedThumbs[r.thumbnail]"
               :src="proxiedThumbs[r.thumbnail]"
               :alt="r.title"
               class="w-full h-full object-cover group-hover:opacity-90 transition"
             />
-            <div v-else class="w-full h-full flex items-center justify-center">
-              <svg class="w-8 h-8 text-gray-300" fill="currentColor" viewBox="0 0 24 24"><path d="M21 19V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z"/></svg>
-            </div>
           </div>
-          <div class="p-3 flex-1 flex flex-col gap-1">
-            <p class="text-sm font-semibold text-[#111111] line-clamp-2 leading-snug">{{ r.title || '(No title)' }}</p>
-            <p class="text-xs text-[#0B3D91] truncate mt-auto">{{ r.source || r.link }}</p>
+          <!-- Text -->
+          <div class="flex-1 min-w-0">
+            <p class="text-sm font-semibold text-[#111111] truncate">{{ r.title || '(No title)' }}</p>
+            <p class="text-xs text-[#0B3D91] truncate mt-0.5">{{ r.source || r.link }}</p>
           </div>
+          <!-- Arrow -->
+          <svg class="w-4 h-4 text-gray-300 group-hover:text-[#0B3D91] shrink-0 transition" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
+          </svg>
         </a>
       </div>
     </div>

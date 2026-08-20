@@ -266,6 +266,44 @@ function runVersionedMigrations(db) {
     }
     db.pragma('user_version = 14')
   }
+
+  if (currentVersion < 15) {
+    // v15: Add alias, real_name, career_start, career_end to performers
+    const perfInfo15 = db.prepare("PRAGMA table_info(performers)").all().map(c => c.name)
+    if (!perfInfo15.includes('alias'))        db.exec('ALTER TABLE performers ADD COLUMN alias TEXT')
+    if (!perfInfo15.includes('real_name'))    db.exec('ALTER TABLE performers ADD COLUMN real_name TEXT')
+    if (!perfInfo15.includes('career_start')) db.exec('ALTER TABLE performers ADD COLUMN career_start INTEGER')
+    if (!perfInfo15.includes('career_end'))   db.exec('ALTER TABLE performers ADD COLUMN career_end INTEGER')
+    db.pragma('user_version = 15')
+  }
+
+  if (currentVersion < 16) {
+    // v16: Add true_name to performers
+    const perfInfo16 = db.prepare("PRAGMA table_info(performers)").all().map(c => c.name)
+    if (!perfInfo16.includes('true_name')) db.exec('ALTER TABLE performers ADD COLUMN true_name TEXT')
+    db.pragma('user_version = 16')
+  }
+
+  if (currentVersion < 17) {
+    // v17: Add synopsis to videos
+    const videoInfo17 = db.prepare("PRAGMA table_info(videos)").all().map(c => c.name)
+    if (!videoInfo17.includes('synopsis')) db.exec('ALTER TABLE videos ADD COLUMN synopsis TEXT')
+    db.pragma('user_version = 17')
+  }
+
+  if (currentVersion < 18) {
+    // v18: Add start_time_seconds / end_time_seconds for timestamp-based scenes
+    const videoInfo18 = db.prepare("PRAGMA table_info(videos)").all().map(c => c.name)
+    if (!videoInfo18.includes('start_time_seconds')) db.exec('ALTER TABLE videos ADD COLUMN start_time_seconds REAL')
+    if (!videoInfo18.includes('end_time_seconds'))   db.exec('ALTER TABLE videos ADD COLUMN end_time_seconds REAL')
+    db.pragma('user_version = 18')
+  }
+
+  if (currentVersion < 19) {
+    // v19: Normalize IAFD hair color "Blond" → "Blonde" for consistency with app options
+    db.exec(`UPDATE performer_attributes SET hair_color = 'Blonde' WHERE LOWER(TRIM(hair_color)) = 'blond'`)
+    db.pragma('user_version = 19')
+  }
 }
 
 function runMigrations(db) {

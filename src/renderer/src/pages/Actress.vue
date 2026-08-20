@@ -1,10 +1,11 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted } from 'vue'
-import { useRouter, useRoute, onBeforeRouteLeave } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import CharacterModal from '../components/CharacterModal.vue'
 import VideoModal from '../components/VideoModal.vue'
+import VideoPlayerModal from '../components/VideoPlayerModal.vue'
 import { usePerformerStore } from '../stores/performer.js'
 import { useFavoritesStore } from '../stores/favorites.js'
 import { useWatchHistoryStore } from '../stores/watchHistory.js'
@@ -20,6 +21,7 @@ const { resolveImagePath } = useMediaPath()
 const toast = useToastStore()
 
 const osThumbnails = reactive({})
+const brokenCovers = reactive(new Set())
 async function loadOsThumbnail(video) {
   const key = video.id ?? video.video_id
   if (osThumbnails[key] !== undefined) return
@@ -46,6 +48,12 @@ function onVideoUpdate(updated) {
   selectedVideo.value = updated
 }
 
+async function onEditVideo(id) {
+  closeVideo()
+  await router.replace({ name: 'Actress', query: { ...route.query, openVideo: id } })
+  router.push({ name: 'EditMedia', params: { id } })
+}
+
 function isFavorited(videoId) {
   return favoritesStore.favoriteVideos.some((v) => v.video_id === videoId || v.id === videoId)
 }
@@ -54,7 +62,24 @@ async function toggleFavoriteVideo(video) {
   await favoritesStore.toggleVideoFavorite(video.id || video.video_id)
 }
 
-const rightCollapsed = ref(false)
+const rightCollapsed = ref(localStorage.getItem('panel-right-collapsed') === 'true')
+const showVideoPlayer = ref(false)
+const playingVideoId = ref(null)
+const playingVideo = ref(null)
+
+function onPlayVideo(id, video) {
+  playingVideoId.value = id
+  playingVideo.value = video
+  showVideoPlayer.value = true
+}
+
+function onPlayerClose() {
+  showVideoPlayer.value = false
+  if (playingVideo.value) {
+    selectedVideo.value = playingVideo.value
+    showVideoModal.value = true
+  }
+}
 
 const inProgress = computed(() =>
   watchHistoryStore.items?.filter((h) => h.watch_time_seconds > 0 && !h.completed).slice(0, 5) || []
@@ -63,11 +88,23 @@ const inProgress = computed(() =>
 const recentlyViewed = ref([])
 
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
-const activeLetter = ref('A')
+const activeLetter = ref(localStorage.getItem('performers-active-letter') || 'A')
 const searchInput = ref('')
 const search = ref('')
 const currentPage = ref(1)
-const viewMode = ref('grid')
+const viewMode = ref('list')
+const listSortBy = ref('name')
+const listSortDir = ref('asc')
+function setListSort(col) {
+  if (listSortBy.value === col) {
+    listSortDir.value = listSortDir.value === 'asc' ? 'desc' : 'asc'
+  } else {
+    listSortBy.value = col
+    listSortDir.value = col === 'name' ? 'asc' : 'desc'
+  }
+  currentPage.value = 1
+  loadPerformers()
+}
 const perPage = computed(() => 18)
 const totalPages = computed(() => Math.max(1, Math.ceil(performerStore.total / perPage.value)))
 
@@ -77,13 +114,45 @@ const showActressModal = ref(false)
 const activeModalTab = ref('bio')
 const actressVideos = ref([])
 const videosLoading = ref(false)
-const videosPage = ref(1)
-const videosPerPage = 5
-const videosTotalPages = computed(() => Math.max(1, Math.ceil(actressVideos.value.length / videosPerPage)))
-const paginatedVideos = computed(() => {
-  const start = (videosPage.value - 1) * videosPerPage
-  return actressVideos.value.slice(start, start + videosPerPage)
+const videosVisible = ref(20)
+const videosPerPage = 20
+const videosSortBy = ref('title')
+const videosSortDir = ref('asc')
+function setVideoSort(col) {
+  if (videosSortBy.value === col) {
+    videosSortDir.value = videosSortDir.value === 'asc' ? 'desc' : 'asc'
+  } else {
+    videosSortBy.value = col
+    videosSortDir.value = 'asc'
+  }
+  videosVisible.value = 20
+}
+const sortedVideos = computed(() => {
+  const arr = [...actressVideos.value].filter(v => v.video_type === mediaTab.value)
+  const dir = videosSortDir.value === 'asc' ? 1 : -1
+  return arr.sort((a, b) => {
+    let va, vb
+    if (videosSortBy.value === 'video_type') { va = a.video_type || ''; vb = b.video_type || '' }
+    else if (videosSortBy.value === 'title') { va = (a.title || '').toLowerCase(); vb = (b.title || '').toLowerCase() }
+    else if (videosSortBy.value === 'distributor') { va = (a.distributor || '').toLowerCase(); vb = (b.distributor || '').toLowerCase() }
+    else if (videosSortBy.value === 'scene_number') { va = a.scene_number ?? -1; vb = b.scene_number ?? -1 }
+    else if (videosSortBy.value === 'year') { va = a.created_at ? new Date(a.created_at).getFullYear() : 0; vb = b.created_at ? new Date(b.created_at).getFullYear() : 0 }
+    else { va = a.created_at || ''; vb = b.created_at || '' }
+    if (va < vb) return -dir
+    if (va > vb) return dir
+    return 0
+  })
 })
+const visibleVideos = computed(() => sortedVideos.value.slice(0, videosVisible.value))
+const hasMoreVideos = computed(() => videosVisible.value < actressVideos.value.length)
+function loadMoreVideos() { videosVisible.value += 20 }
+const mediaTab = ref('full')
+const fullMoviesCount = computed(() => actressVideos.value.filter(v => v.video_type === 'full').length)
+const scenesCount = computed(() => actressVideos.value.filter(v => v.video_type === 'scene').length)
+const pictureSetsCount = computed(() => actressVideos.value.filter(v => v.video_type === 'picture').length)
+
+watch(mediaTab, () => { videosVisible.value = 20 })
+
 const activeCharacterFilters = reactive({})
 const profileImageError = ref(false)
 const findingActressCover = ref(false)
@@ -114,58 +183,38 @@ async function loadPerformers() {
     tattoo: activeCharacterFilters.tattoo || undefined,
     piercing: activeCharacterFilters.piercing || undefined,
     birthday: activeCharacterFilters.birthday || undefined,
-    active_year_from: activeCharacterFilters.activeYearFrom || undefined,
-    active_year_to: activeCharacterFilters.activeYearTo || undefined,
+    active_years: activeCharacterFilters.activeYears?.length ? [...activeCharacterFilters.activeYears] : undefined,
     breast_sizes: activeCharacterFilters.breastSizes || undefined,
     gender: activeCharacterFilters.gender || undefined,
+    sort_by: listSortBy.value,
+    sort_dir: listSortDir.value,
     limit: perPage.value,
     offset: (currentPage.value - 1) * perPage.value
   })
 }
 
 onMounted(async () => {
-  const saved = performerStore.popFilterState()
-  if (saved) {
-    searchInput.value = saved.searchInput
-    search.value = saved.search
-    Object.assign(activeCharacterFilters, saved.activeCharacterFilters)
-    activeLetter.value = saved.activeLetter
-    currentPage.value = saved.currentPage
-    viewMode.value = saved.viewMode
-    await loadPerformers()
-    if (saved.openActressId) {
-      openActress({ id: saved.openActressId })
-    }
-  } else {
-    if (route.query.gender) {
-      activeCharacterFilters.gender = route.query.gender
-    }
-    if (route.query.q) {
-      searchInput.value = route.query.q
-      search.value = route.query.q
-    }
-    await loadPerformers()
-    if (route.query.open) {
-      openActress({ id: Number(route.query.open) })
-    }
+  if (route.query.gender) {
+    activeCharacterFilters.gender = route.query.gender
+  }
+  if (route.query.q) {
+    searchInput.value = route.query.q
+    search.value = route.query.q
+  }
+  if (route.query.page) {
+    currentPage.value = Number(route.query.page)
+  }
+  await loadPerformers()
+  if (route.query.open) {
+    openActress({ id: Number(route.query.open) })
+  }
+  if (route.query.openVideo) {
+    const video = await window.db.videos.getById(Number(route.query.openVideo))
+    if (video) openVideo(video)
   }
   favoritesStore.loadFavoritePerformers()
   favoritesStore.loadFavoriteVideos()
   watchHistoryStore.loadAll('in_progress')
-})
-
-onBeforeRouteLeave((to) => {
-  if (to.name === 'VideoPlayer') {
-    performerStore.saveFilterState({
-      searchInput: searchInput.value,
-      search: search.value,
-      activeCharacterFilters: { ...activeCharacterFilters },
-      activeLetter: activeLetter.value,
-      currentPage: currentPage.value,
-      viewMode: viewMode.value,
-      openActressId: showActressModal.value && selectedActress.value?.id ? selectedActress.value.id : null,
-    })
-  }
 })
 
 watch(() => route.query.open, (id) => {
@@ -177,7 +226,12 @@ watch(viewMode, () => {
   loadPerformers()
 })
 
-watch(activeLetter, () => {
+watch(rightCollapsed, (val) => {
+  localStorage.setItem('panel-right-collapsed', val)
+})
+
+watch(activeLetter, (val) => {
+  if (val) localStorage.setItem('performers-active-letter', val)
   currentPage.value = 1
   loadPerformers()
 })
@@ -223,8 +277,9 @@ const openActress = async (performer) => {
     ...recentlyViewed.value.filter((p) => p.id !== performer.id)
   ].slice(0, 5)
   activeModalTab.value = 'bio'
+  mediaTab.value = 'full'
   actressVideos.value = []
-  videosPage.value = 1
+  videosVisible.value = 20
   videosLoading.value = true
   try {
     actressVideos.value = await window.db.videos.getByPerformerId(performer.id)
@@ -238,10 +293,12 @@ const closeActress = () => {
   selectedActress.value = null
 }
 
-function editActress() {
+async function editActress() {
   const id = selectedActress.value?.id
   if (!id) return
   closeActress()
+  // Await the replace so ?open=id is committed to history before pushing
+  await router.replace({ name: route.name, params: route.params, query: { ...route.query, open: id, page: currentPage.value } })
   router.push({ name: 'EditActress', params: { id } })
 }
 
@@ -382,9 +439,14 @@ const visiblePages = computed(() => {
                   <p class="font-semibold text-sm">{{ performer.name }}</p>
                   <p class="text-xs text-gray-500 mt-0.5">{{ performer.videos_count || 0 }} videos</p>
                 </div>
-                <span v-if="performer.ethnicity" class="text-xs text-gray-500 shrink-0 mt-0.5">
-                  {{ performer.ethnicity }}
-                </span>
+                <div class="flex items-center gap-2 shrink-0 mt-0.5">
+                  <span v-if="performer.ethnicity" class="text-xs text-gray-500">{{ performer.ethnicity }}</span>
+                  <button @click.stop="favoritesStore.togglePerformerFavorite(performer.id)">
+                    <svg class="w-4 h-4" :class="favoritesStore.favoritePerformers.some(p => p.id === performer.id || p.performer_id === performer.id) ? 'text-amber-400 fill-amber-400' : 'text-gray-300 fill-none'" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                      <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
+                    </svg>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -393,13 +455,33 @@ const visiblePages = computed(() => {
           <div v-else class="px-4 py-2 overflow-x-auto">
             <table class="w-full text-sm">
               <thead>
-                <tr class="border-b border-gray-200 text-gray-400 text-xs uppercase tracking-wide">
-                  <th class="text-left pb-3 pr-4 font-semibold">Name</th>
-                  <th class="text-center pb-3 pr-4 font-semibold w-10">Fav</th>
-                  <th class="text-center pb-3 pr-4 font-semibold">Scenes</th>
-                  <th class="text-center pb-3 pr-4 font-semibold">Movies</th>
-                  <th class="text-center pb-3 pr-4 font-semibold">Pictures</th>
-                  <th class="text-left pb-3 font-semibold">Date Added</th>
+                <tr class="border-b border-gray-200 text-xs uppercase tracking-wide">
+                  <th
+                    v-for="col in [
+                      { key: 'name', label: 'Name', align: 'left' },
+                      { key: null, label: 'Fav', align: 'center', w: 'w-10' },
+                      { key: 'scenes_count', label: 'Scenes', align: 'center' },
+                      { key: 'movies_count', label: 'Movies', align: 'center' },
+                      { key: 'pictures_count', label: 'Pictures', align: 'center' },
+                      { key: 'created_at', label: 'Date Added', align: 'left' },
+                    ]" :key="col.label"
+                    class="pb-3 pr-4 last:pr-0 font-semibold whitespace-nowrap select-none transition"
+                    :class="[
+                      col.align === 'center' ? 'text-center' : 'text-left',
+                      col.w || '',
+                      col.key ? 'cursor-pointer' : '',
+                      col.key && listSortBy === col.key ? 'text-[#0B3D91]' : 'text-gray-400 hover:text-gray-600',
+                    ]"
+                    @click="col.key && setListSort(col.key)"
+                  >
+                    <span class="inline-flex items-center gap-1" :class="col.align === 'center' ? 'justify-center w-full' : ''">
+                      {{ col.label }}
+                      <template v-if="col.key">
+                        <span v-if="listSortBy === col.key" class="text-[10px]">{{ listSortDir === 'asc' ? '▲' : '▼' }}</span>
+                        <span v-else class="text-[10px] opacity-30">▲</span>
+                      </template>
+                    </span>
+                  </th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-gray-100">
@@ -484,7 +566,7 @@ const visiblePages = computed(() => {
         </div>
 
         <!-- Right Column -->
-        <div class="relative flex shrink-0 transition-all duration-300" :class="rightCollapsed ? 'w-8' : 'w-80'">
+        <div class="relative flex shrink-0 transition-all duration-300 h-full" :class="rightCollapsed ? 'w-8' : 'w-80'">
           <!-- Toggle button -->
           <button
             class="absolute -left-3 top-1/2 -translate-y-1/2 z-10 w-6 h-10 bg-white border border-gray-200 rounded-full flex items-center justify-center shadow-sm hover:bg-gray-50 transition"
@@ -500,11 +582,12 @@ const visiblePages = computed(() => {
             <div class="w-4 border-t border-gray-200" />
             <span class="text-xs font-semibold text-gray-400 tracking-widest" style="writing-mode: vertical-rl; transform: rotate(180deg)">Favorites</span>
           </div>
-          <aside v-else class="w-80 bg-white rounded-2xl p-5 border border-gray-200 overflow-y-auto flex flex-col gap-6">
+          <aside v-else class="w-80 bg-white rounded-2xl border border-gray-200 flex flex-col h-full overflow-hidden">
 
           <!-- Continue Watching -->
-          <div>
-            <h2 class="text-xl font-bold font-serif mb-4">Continue Watching</h2>
+          <div class="flex flex-col flex-1 min-h-0 p-5 border-b border-gray-200">
+            <h2 class="text-xl font-bold font-serif mb-4 shrink-0">Continue Watching</h2>
+            <div class="flex-1 min-h-0 overflow-y-auto">
             <div v-if="inProgress.length === 0" class="text-sm text-gray-400 text-center py-4">
               Nothing in progress yet
             </div>
@@ -517,7 +600,7 @@ const visiblePages = computed(() => {
               >
                 <div class="relative aspect-video bg-gray-100 rounded-xl overflow-hidden mb-2 group-hover:opacity-80 transition" @vue:mounted="loadOsThumbnail(entry)">
                   <img v-if="osThumbnails[entry.video_id]" :src="osThumbnails[entry.video_id]" class="w-full h-full object-cover" />
-                  <img v-else-if="entry.local_thumbnail_path || entry.thumbnail_path" :src="resolveImagePath(entry.thumbnail_path, entry.local_thumbnail_path)" class="w-full h-full object-cover" />
+                  <img v-else-if="(entry.local_thumbnail_path || entry.thumbnail_path) && !brokenCovers.has(entry.video_id)" :src="resolveImagePath(entry.thumbnail_path, entry.local_thumbnail_path)" class="w-full h-full object-cover" @error="brokenCovers.add(entry.video_id)" />
                   <div v-else class="w-full h-full bg-gray-200 flex items-center justify-center">
                     <svg class="w-10 h-10 text-gray-400" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
                   </div>
@@ -535,14 +618,16 @@ const visiblePages = computed(() => {
                 </div>
               </div>
             </div>
+            </div>
           </div>
 
           <!-- Favorite Media -->
-          <div>
-            <h2 class="text-xl font-bold font-serif mb-4">
+          <div class="flex flex-col flex-1 min-h-0 p-5">
+            <h2 class="text-xl font-bold font-serif mb-4 shrink-0">
               Favorite
               <span class="text-sm font-normal text-gray-500 ml-1">({{ favoritesStore.favoriteVideos.length }})</span>
             </h2>
+            <div class="flex-1 min-h-0 overflow-y-auto">
             <div v-if="favoritesStore.favoriteVideos.length === 0" class="text-sm text-gray-400 text-center py-4">
               No favorites yet
             </div>
@@ -555,7 +640,7 @@ const visiblePages = computed(() => {
               >
                 <div class="relative aspect-video bg-gray-100 rounded-xl overflow-hidden mb-2 group-hover:opacity-80 transition" @vue:mounted="loadOsThumbnail(fav)">
                   <img v-if="osThumbnails[fav.video_id || fav.id]" :src="osThumbnails[fav.video_id || fav.id]" class="w-full h-full object-cover" />
-                  <img v-else-if="fav.local_thumbnail_path || fav.thumbnail_path" :src="resolveImagePath(fav.thumbnail_path, fav.local_thumbnail_path)" class="w-full h-full object-cover" />
+                  <img v-else-if="(fav.local_thumbnail_path || fav.thumbnail_path) && !brokenCovers.has(fav.video_id || fav.id)" :src="resolveImagePath(fav.thumbnail_path, fav.local_thumbnail_path)" class="w-full h-full object-cover" @error="brokenCovers.add(fav.video_id || fav.id)" />
                   <div v-else class="w-full h-full bg-gray-200 flex items-center justify-center">
                     <svg class="w-10 h-10 text-gray-400" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
                   </div>
@@ -565,6 +650,7 @@ const visiblePages = computed(() => {
                 </div>
                 <p class="text-sm font-medium truncate">{{ fav.title || 'Video #' + (fav.video_id || fav.id) }}</p>
               </div>
+            </div>
             </div>
           </div>
 
@@ -578,7 +664,7 @@ const visiblePages = computed(() => {
       <Transition name="modal">
         <div
           v-if="showActressModal && selectedActress"
-          class="fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto py-10"
+          class="fixed inset-0 z-[150] flex items-start justify-center overflow-y-auto py-10"
         >
           <div class="fixed inset-0 bg-black/70 backdrop-blur-sm" @click="closeActress" />
 
@@ -587,7 +673,7 @@ const visiblePages = computed(() => {
             <!-- Portrait + Tab Content (side by side, portrait always visible) -->
             <div class="flex">
               <!-- Portrait — always visible regardless of tab -->
-              <div class="relative w-[280px] shrink-0 bg-gray-100 flex items-center justify-center overflow-hidden" style="min-height:320px">
+              <div class="relative w-[200px] shrink-0 bg-gray-100 flex items-center justify-center overflow-hidden" style="min-height:220px">
                 <img
                   v-if="selectedActress.profile_image_path && !profileImageError"
                   :src="resolveImagePath(selectedActress.profile_image_path)"
@@ -639,62 +725,67 @@ const visiblePages = computed(() => {
                 <div class="flex-1 overflow-y-auto">
 
                 <!-- Bio Tab -->
-                <div v-if="activeModalTab === 'bio'" class="p-6">
-                  <h2 class="text-2xl font-bold text-[#111111] mb-1">{{ selectedActress.name }}</h2>
-                  <p class="text-sm text-gray-500 mb-4">{{ selectedActress.videos_count || 0 }} videos</p>
-                  <div class="grid grid-cols-2 gap-x-8 gap-y-2 text-sm">
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Gender:</span><span class="text-[#111111]">{{ selectedActress.gender || 'N/A' }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Birthdate:</span><span class="text-[#111111]">{{ selectedActress.birthdate ? new Date(selectedActress.birthdate).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }) : 'N/A' }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Height:</span><span class="text-[#111111]">{{ selectedActress.height_cm ? selectedActress.height_cm + ' cm' : 'N/A' }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Ethnicity:</span><span class="text-[#111111]">{{ selectedActress.ethnicity || 'N/A' }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Breast size:</span><span class="text-[#111111]">{{ selectedActress.breast_size || 'N/A' }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Eye color:</span><span class="text-[#111111]">{{ selectedActress.eye_color || 'N/A' }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Tattoos:</span><span class="text-[#111111]">{{ selectedActress.tattoos_desc || (selectedActress.tattoos ? 'Yes' : 'None') }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Hair color:</span><span class="text-[#111111]">{{ selectedActress.hair_color || 'N/A' }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Piercings:</span><span class="text-[#111111]">{{ selectedActress.piercings_desc || (selectedActress.piercings ? 'Yes' : 'None') }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Body type:</span><span class="text-[#111111]">{{ selectedActress.body_type || 'N/A' }}</span></div>
+                <div v-if="activeModalTab === 'bio'" class="p-4 text-sm">
+                  <!-- Single unified grid — all rows use identical label+value structure -->
+                  <div class="grid grid-cols-2 gap-x-8 gap-y-2">
+                    <!-- Row: Name | Status -->
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Name:</span><span class="text-[#111111] font-semibold">{{ selectedActress.name }}</span></div>
                     <div class="flex"><span class="text-gray-400 w-28 shrink-0">Status:</span><span class="text-[#111111]">{{ selectedActress.is_active ? 'Active' : 'Inactive' }}</span></div>
+                    <!-- Row: Alias | Years active -->
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Alias:</span><span class="text-[#111111]">{{ selectedActress.alias || 'N/A' }}</span></div>
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Years active:</span><span class="text-[#111111]">{{ (selectedActress.career_start || selectedActress.career_end) ? ((selectedActress.career_start || '?') + '–' + (selectedActress.career_end || 'present')) : 'N/A' }}</span></div>
+                    <!-- Row: IAFD Link | (empty) -->
+                    <div class="flex items-center">
+                      <span class="text-gray-400 w-28 shrink-0">IAFD Link:</span>
+                      <a v-if="selectedActress.iafd_url" :href="selectedActress.iafd_url" target="_blank" class="inline-flex items-center gap-1 text-[#0B3D91] hover:underline">
+                        <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" /></svg>
+                        View profile
+                      </a>
+                      <span v-else class="text-[#111111]">N/A</span>
+                    </div>
+                    <div />
+                    <!-- Row: Real name | (empty) -->
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Real name:</span><span class="text-[#111111]">{{ selectedActress.real_name || 'N/A' }}</span></div>
+                    <div />
+
+                    <!-- Divider -->
+                    <div class="col-span-2 border-t border-gray-100 my-1" />
+
+                    <!-- Row: Gender | Height -->
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Gender:</span><span class="text-[#111111]">{{ selectedActress.gender || 'N/A' }}</span></div>
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Height:</span><span class="text-[#111111]">{{ selectedActress.height_cm ? selectedActress.height_cm + ' cm' : 'N/A' }}</span></div>
+                    <!-- Row: Birthday | Tattoo -->
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Birthday:</span><span class="text-[#111111]">{{ selectedActress.birthdate ? new Date(selectedActress.birthdate).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }) : 'N/A' }}</span></div>
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Tattoo:</span><span class="text-[#111111]">{{ selectedActress.tattoos_desc || (selectedActress.tattoos ? 'Yes' : 'None') }}</span></div>
+                    <!-- Row: Ethnicity (full width) -->
+                    <div class="flex col-span-2"><span class="text-gray-400 w-28 shrink-0">Ethnicity:</span><span class="text-[#111111]">{{ selectedActress.ethnicity || 'N/A' }}</span></div>
+                    <!-- Row: Breast size | Piercing -->
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Breast size:</span><span class="text-[#111111]">{{ selectedActress.breast_size || 'N/A' }}</span></div>
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Piercing:</span><span class="text-[#111111]">{{ selectedActress.piercings_desc || (selectedActress.piercings ? 'Yes' : 'None') }}</span></div>
+                    <!-- Row: Hair color -->
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Hair color:</span><span class="text-[#111111]">{{ selectedActress.hair_color || 'N/A' }}</span></div>
+                    <div />
                   </div>
-                  <div v-if="selectedActress.iafd_url" class="mt-4">
-                    <button
-                      class="inline-flex items-center gap-1.5 text-sm text-[#0B3D91] hover:underline"
-                      @click="window.electron.shell.openExternal(selectedActress.iafd_url)"
-                    >
-                      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
-                      </svg>
-                      View on IAFD
-                    </button>
-                  </div>
-                  <div v-if="selectedActress.bio" class="mt-5 pt-4 border-t border-gray-100">
-                    <h3 class="text-base font-bold mb-2">Biography</h3>
-                    <p class="text-sm text-[#111111] leading-relaxed">{{ selectedActress.bio }}</p>
-                  </div>
+
                 </div>
 
                 <!-- Background Info Tab -->
-                <div v-else-if="activeModalTab === 'background'" class="p-6">
-                  <h3 class="text-lg font-bold mb-4">Background Information</h3>
-                  <div class="space-y-4 text-sm text-[#111111]">
-                    <div class="grid grid-cols-2 gap-x-8 gap-y-4">
-                      <div><h4 class="font-semibold mb-1">Ethnicity</h4><p>{{ selectedActress.ethnicity || 'N/A' }}</p></div>
-                      <div><h4 class="font-semibold mb-1">Hair</h4><p>{{ [selectedActress.hair_color, selectedActress.hair_length].filter(Boolean).join(', ') || 'N/A' }}</p></div>
-                      <div><h4 class="font-semibold mb-1">Eye Color</h4><p>{{ selectedActress.eye_color || 'N/A' }}</p></div>
-                      <div><h4 class="font-semibold mb-1">Body Type</h4><p>{{ selectedActress.body_type || 'N/A' }}</p></div>
-                      <div><h4 class="font-semibold mb-1">Height</h4><p>{{ selectedActress.height_cm ? selectedActress.height_cm + ' cm' : 'N/A' }}</p></div>
-                      <div><h4 class="font-semibold mb-1">Breast Size</h4><p>{{ selectedActress.breast_size || 'N/A' }}</p></div>
-                      <div><h4 class="font-semibold mb-1">Tattoos</h4><p>{{ selectedActress.tattoos_desc || (selectedActress.tattoos ? 'Yes' : 'None') }}</p></div>
-                      <div><h4 class="font-semibold mb-1">Piercings</h4><p>{{ selectedActress.piercings_desc || (selectedActress.piercings ? 'Yes' : 'None') }}</p></div>
-                    </div>
-                    <div v-if="selectedActress.bio" class="pt-2"><h4 class="font-semibold mb-1">Bio</h4><p class="leading-relaxed">{{ selectedActress.bio }}</p></div>
+                <div v-else-if="activeModalTab === 'background'" class="p-6 text-sm text-[#111111]">
+                  <div v-if="selectedActress.bio">
+                    <p class="leading-relaxed" v-html="selectedActress.bio.replace(/\n/g, '<br>')"></p>
                   </div>
+                  <p v-else class="text-gray-400">No biography available.</p>
                 </div>
 
                 <!-- Awards Tab -->
-                <div v-else-if="activeModalTab === 'awards'" class="p-6">
-                  <h3 class="text-lg font-bold mb-4">Awards & Nominations</h3>
-                  <div v-if="selectedActress.awards && selectedActress.awards.length" class="space-y-3">
-                    <div v-for="award in selectedActress.awards" :key="award.id" class="flex items-center gap-4 bg-white rounded-lg border border-gray-200 p-4">
+                <div v-else-if="activeModalTab === 'awards'" class="flex flex-col p-6 overflow-hidden" style="max-height: 340px;">
+                  <h3 class="text-lg font-bold mb-4 shrink-0">Awards & Nominations</h3>
+                  <div v-if="selectedActress.awards && selectedActress.awards.length" class="overflow-y-auto space-y-3 pr-1">
+                    <div
+                      v-for="award in [...selectedActress.awards].sort((a, b) => (b.year || 0) - (a.year || 0))"
+                      :key="award.id"
+                      class="flex items-center gap-4 bg-white rounded-lg border border-gray-200 p-4"
+                    >
                       <span class="text-gray-500 text-sm font-mono w-12 shrink-0">{{ award.year }}</span>
                       <div class="flex-1 min-w-0">
                         <p class="text-sm text-[#111111] font-semibold">{{ award.title }}</p>
@@ -711,79 +802,88 @@ const visiblePages = computed(() => {
             </div><!-- end flex row -->
 
             <!-- Videos (always visible at bottom) -->
-            <div class="border-t border-gray-200 px-6 py-5">
-              <h3 class="text-base font-bold mb-3 flex items-center gap-2">
-                Videos
-                <span v-if="!videosLoading" class="text-xs font-normal text-gray-500">({{ actressVideos.length }})</span>
-              </h3>
-              <div v-if="videosLoading" class="flex items-center justify-center py-6 text-gray-500 text-sm">
-                Loading videos...
+            <div class="border-t border-gray-200 px-6 pt-4 pb-2 flex flex-col" style="max-height:520px">
+              <div class="flex items-center gap-3 mb-3 shrink-0 flex-wrap">
+                <h3 class="text-base font-bold">Media</h3>
+                <div class="flex gap-1">
+                  <button
+                    class="px-3 py-1 rounded-full text-xs font-semibold transition border"
+                    :class="mediaTab === 'full' ? 'bg-[#0B3D91] border-[#0B3D91] text-white' : 'border-gray-200 text-gray-500 hover:border-[#0B3D91] hover:text-[#0B3D91]'"
+                    @click="mediaTab = 'full'"
+                  >Full Movies <span class="opacity-70">({{ fullMoviesCount }})</span></button>
+                  <button
+                    class="px-3 py-1 rounded-full text-xs font-semibold transition border"
+                    :class="mediaTab === 'scene' ? 'bg-violet-600 border-violet-600 text-white' : 'border-gray-200 text-gray-500 hover:border-violet-500 hover:text-violet-600'"
+                    @click="mediaTab = 'scene'"
+                  >Scenes <span class="opacity-70">({{ scenesCount }})</span></button>
+                  <button
+                    class="px-3 py-1 rounded-full text-xs font-semibold transition border"
+                    :class="mediaTab === 'picture' ? 'bg-pink-600 border-pink-600 text-white' : 'border-gray-200 text-gray-500 hover:border-pink-500 hover:text-pink-600'"
+                    @click="mediaTab = 'picture'"
+                  >Photo Sets <span class="opacity-70">({{ pictureSetsCount }})</span></button>
+                </div>
               </div>
-              <div v-else-if="actressVideos.length === 0" class="flex items-center justify-center py-6 text-gray-500 text-sm">
-                No videos found.
+              <div v-if="videosLoading" class="flex items-center justify-center py-6 text-gray-500 text-sm shrink-0">
+                Loading media...
               </div>
-              <div v-else class="overflow-x-auto">
+              <div v-else-if="sortedVideos.length === 0 && !videosLoading" class="flex items-center justify-center py-6 text-gray-500 text-sm shrink-0">
+                No {{ mediaTab === 'full' ? 'full movies' : mediaTab === 'scene' ? 'scenes' : 'photo sets' }} found.
+              </div>
+              <div v-else class="flex-1 overflow-y-auto min-h-0">
                 <table class="w-full text-sm">
-                  <thead>
-                    <tr class="border-b border-gray-200 text-gray-400 text-xs uppercase tracking-wide">
-                      <th class="text-left pb-3 pr-4 font-semibold">Type</th>
-                      <th class="text-left pb-3 pr-4 font-semibold">Title</th>
-                      <th class="text-left pb-3 pr-4 font-semibold">Distributor</th>
-                      <th class="text-left pb-3 pr-4 font-semibold">Scene #</th>
-                      <th class="text-left pb-3 pr-4 font-semibold">Year</th>
-                      <th class="text-left pb-3 font-semibold">Added</th>
+                  <thead class="sticky top-0 bg-white z-10">
+                    <tr class="border-b border-gray-200 text-xs uppercase tracking-wide">
+                      <th v-for="col in [
+                        { key: 'title', label: 'Title' },
+                        { key: 'distributor', label: 'Distributor' },
+                        ...(mediaTab === 'scene' ? [{ key: 'scene_number', label: 'Scene #' }] : []),
+                        { key: 'year', label: 'Year' },
+                        { key: 'created_at', label: 'Added' },
+                      ]" :key="col.key"
+                        class="text-left pb-3 pr-4 last:pr-0 font-semibold cursor-pointer select-none whitespace-nowrap transition"
+                        :class="videosSortBy === col.key ? 'text-[#0B3D91]' : 'text-gray-400 hover:text-gray-600'"
+                        @click="setVideoSort(col.key)"
+                      >
+                        <span class="inline-flex items-center gap-1">
+                          {{ col.label }}
+                          <span v-if="videosSortBy === col.key" class="text-[10px]">{{ videosSortDir === 'asc' ? '▲' : '▼' }}</span>
+                          <span v-else class="text-[10px] opacity-30">▲</span>
+                        </span>
+                      </th>
+                      <th class="pb-3 w-6"></th>
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-gray-100">
                     <tr
-                      v-for="video in paginatedVideos"
+                      v-for="video in visibleVideos"
                       :key="video.id"
                       class="hover:bg-blue-50 transition cursor-pointer"
                       @click="openVideo(video)"
                     >
-                      <td class="py-2.5 pr-4">
-                        <span
-                          class="text-[10px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wide"
-                          :class="video.video_type === 'scene' ? 'bg-violet-600/80 text-white' : 'bg-[#0B3D91]/80 text-white'"
-                        >{{ video.video_type === 'scene' ? 'Scene' : 'Full' }}</span>
+                      <td class="py-2 pr-4 text-[#111111] font-medium max-w-[260px] truncate">{{ video.title }}</td>
+                      <td class="py-2 pr-4 text-gray-500">{{ video.distributor || video.studio_name || '—' }}</td>
+                      <td v-if="mediaTab === 'scene'" class="py-2 pr-4 text-gray-500">{{ video.scene_number || '—' }}</td>
+                      <td class="py-2 pr-4 text-gray-400 text-xs">{{ video.year_of_production || (video.created_at ? new Date(video.created_at).getFullYear() : '—') }}</td>
+                      <td class="py-2 pr-4 text-gray-400 text-xs">{{ video.created_at ? video.created_at.slice(0, 10) : '—' }}</td>
+                      <td class="py-2 w-6" @click.stop>
+                        <button @click="toggleFavoriteVideo(video)" class="transition">
+                          <svg class="w-4 h-4" :class="isFavorited(video.id) ? 'text-red-500 fill-red-500' : 'text-gray-300 fill-none'" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M21 8.25c0-2.485-2.099-4.5-4.688-4.5-1.935 0-3.597 1.126-4.312 2.733-.715-1.607-2.377-2.733-4.313-2.733C5.1 3.75 3 5.765 3 8.25c0 7.22 9 12 9 12s9-4.78 9-12z" />
+                          </svg>
+                        </button>
                       </td>
-                      <td class="py-2.5 pr-4 text-[#111111] font-medium max-w-[260px] truncate">{{ video.title }}</td>
-                      <td class="py-2.5 pr-4 text-gray-500">{{ video.location || video.studio_name || '—' }}</td>
-                      <td class="py-2.5 pr-4 text-gray-500">{{ video.scene_number || '—' }}</td>
-                      <td class="py-2.5 pr-4 text-gray-400 text-xs">{{ video.created_at ? new Date(video.created_at).getFullYear() : '—' }}</td>
-                      <td class="py-2.5 text-gray-400 text-xs">{{ video.created_at ? video.created_at.slice(0, 10) : '—' }}</td>
                     </tr>
                   </tbody>
                 </table>
 
-                <!-- Pagination -->
-                <div v-if="videosTotalPages > 1" class="flex items-center justify-between pt-4 border-t border-gray-100 mt-2">
-                  <span class="text-xs text-gray-400">
-                    {{ (videosPage - 1) * videosPerPage + 1 }}–{{ Math.min(videosPage * videosPerPage, actressVideos.length) }} of {{ actressVideos.length }}
-                  </span>
-                  <div class="flex items-center gap-1">
-                    <button
-                      class="w-7 h-7 rounded flex items-center justify-center text-gray-500 hover:text-[#0B3D91] hover:bg-blue-50 transition disabled:opacity-30"
-                      :disabled="videosPage === 1"
-                      @click="videosPage--"
-                    >
-                      <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M15 19l-7-7 7-7" /></svg>
-                    </button>
-                    <button
-                      v-for="p in videosTotalPages"
-                      :key="p"
-                      class="w-7 h-7 rounded text-xs font-medium transition"
-                      :class="videosPage === p ? 'bg-[#0B3D91] text-white' : 'text-gray-500 hover:text-[#0B3D91] hover:bg-blue-50'"
-                      @click="videosPage = p"
-                    >{{ p }}</button>
-                    <button
-                      class="w-7 h-7 rounded flex items-center justify-center text-gray-500 hover:text-[#0B3D91] hover:bg-blue-50 transition disabled:opacity-30"
-                      :disabled="videosPage === videosTotalPages"
-                      @click="videosPage++"
-                    >
-                      <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" /></svg>
-                    </button>
-                  </div>
+                <!-- Load more -->
+                <div v-if="hasMoreVideos" class="py-3 flex items-center justify-center border-t border-gray-100 mt-1">
+                  <button
+                    class="px-5 py-1.5 text-xs font-semibold text-[#0B3D91] border border-[#0B3D91]/30 rounded-full hover:bg-[#0B3D91]/5 transition"
+                    @click="loadMoreVideos"
+                  >
+                    Load more ({{ actressVideos.length - videosVisible }} remaining)
+                  </button>
                 </div>
               </div>
             </div>
@@ -793,7 +893,7 @@ const visiblePages = computed(() => {
 
       <!-- Delete Confirmation -->
       <Transition name="modal">
-        <div v-if="showDeleteConfirm" class="fixed inset-0 z-[200] flex items-center justify-center">
+        <div v-if="showDeleteConfirm" class="fixed inset-0 z-[250] flex items-center justify-center">
           <div class="fixed inset-0 bg-black/60" @click="showDeleteConfirm = false" />
           <div class="relative bg-white rounded-2xl shadow-2xl p-6 w-full max-w-sm mx-4">
             <h3 class="text-lg font-bold text-[#111111] mb-2">Delete Performer</h3>
@@ -815,8 +915,9 @@ const visiblePages = computed(() => {
     </Teleport>
   </div>
 
-  <CharacterModal :show="showCharacterModal" @close="showCharacterModal = false" @submit="applyCharacterFilters" />
-  <VideoModal :show="showVideoModal" :video="selectedVideo" @close="closeVideo" @update="onVideoUpdate" />
+  <CharacterModal :show="showCharacterModal" @close="showCharacterModal = false" @submit="applyCharacterFilters" @select="p => openActress(p)" />
+  <VideoModal :show="showVideoModal" :video="selectedVideo" @close="closeVideo" @update="onVideoUpdate" @play="onPlayVideo" @edit="onEditVideo" />
+  <VideoPlayerModal :videoId="playingVideoId" :show="showVideoPlayer" @close="onPlayerClose" />
 </template>
 
 <style scoped>

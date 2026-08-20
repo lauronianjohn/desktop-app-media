@@ -2,8 +2,8 @@
 import { ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import Sidebar from '../components/Sidebar.vue'
-import TopBar from '../components/TopBar.vue'
 import { useToastStore } from '../stores/toast.js'
+import { useAuthStore } from '../stores/auth.js'
 import { isOnline, pushAfterWrite } from '../services/syncOrchestrator.js'
 import { videoApi } from '../services/videoApi.js'
 import { usePerformerStore } from '../stores/performer.js'
@@ -11,12 +11,14 @@ import { performerApi } from '../services/performerApi.js'
 
 const router = useRouter()
 const toast = useToastStore()
+const auth = useAuthStore()
 const performerStore = usePerformerStore()
 
 // ── Top-level section ──────────────────────────────────────────────────────
 const section = ref('performer') // 'performer' | 'media'
 
 // ── PERFORMER SCRAPER ──────────────────────────────────────────────────────
+const scrapeSource = ref('iafd') // 'iafd' | 'afdb'
 const mode = ref('name') // 'name' | 'url'
 const nameQuery = ref('')
 const urlQuery = ref('')
@@ -35,7 +37,7 @@ async function runSearch() {
   loading.value = true
   try {
     const channel = mode.value === 'url' ? 'performer:scrape-url' : 'performer:search'
-    const res = await window.electron.ipcRenderer.invoke(channel, input)
+    const res = await window.electron.ipcRenderer.invoke(channel, input, scrapeSource.value)
     if (!res.success) throw new Error(res.error)
     result.value = res.data
 
@@ -55,7 +57,18 @@ async function runSearch() {
 
 function openUrl(url) {
   if (!url) return
-  window.electron.shell.openExternal(url)
+  window.electron.ipcRenderer.invoke('open-external-url', url)
+}
+
+function parseYearsFromRaw(yearRaw) {
+  if (!yearRaw) return { career_start: null, career_end: null, is_active: true }
+  const years = [...yearRaw.matchAll(/\b(19\d{2}|20\d{2})\b/g)].map(m => Number(m[1]))
+  const career_end = years.length >= 2 ? years[years.length - 1] : null
+  return {
+    career_start: years[0] ?? null,
+    career_end,
+    is_active: career_end ? career_end >= new Date().getFullYear() : true,
+  }
 }
 
 async function savePerformer() {
@@ -63,6 +76,7 @@ async function savePerformer() {
   savingPerformer.value = true
   const d = result.value
   const slug = d.name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')
+  const { career_start, career_end, is_active } = parseYearsFromRaw(d.year_active)
 
   const profileData = {
     name: d.name,
@@ -70,6 +84,11 @@ async function savePerformer() {
     bio: d.bio || null,
     birthdate: d.birthdate || null,
     iafd_url: d.iafd_url || null,
+    alias: d.aka || null,
+    year_active: d.year_active || null,
+    career_start,
+    career_end,
+    is_active,
     attributes: {
       breast_size: d.breast_size || null,
       hair_color: d.hair_color || null,
@@ -122,11 +141,8 @@ async function savePerformer() {
       }
     }
 
-    // Reset after save
-    result.value = null
-    existingPerformer.value = null
-    nameQuery.value = ''
-    urlQuery.value = ''
+    // Redirect to edit page
+    router.push({ name: 'EditActress', params: { id: performerId } })
   } catch (e) {
     toast.add(e.message || 'Failed to save performer.', 'error')
   } finally {
@@ -170,13 +186,47 @@ const socialLinks = computed(() => {
 })
 
 // ── MEDIA SCRAPER ──────────────────────────────────────────────────────────
+const mediaMode = ref('url')   // 'url' | 'title'
 const mediaUrl = ref('')
+const mediaTitleQuery = ref('')
 const mediaLoading = ref(false)
 const mediaError = ref(null)
-const mediaMatches = ref([])   // [{ name, performer: obj|null }]
+const mediaMatches = ref([])   // [{ name, performer: obj|null, included: bool }]
 const mediaMeta = ref(null)    // scraped metadata
+const mediaSaveType = ref('full') // 'full' | 'scene' | 'picture'
 const existingVideo = ref(null) // matched existing video by iafd_link
 const saving = ref(false)
+
+// Title search results
+const titleSearchResults = ref([])   // [{ title, url, year, studio }]
+const titleSearchLoading = ref(false)
+const titleSearchError = ref(null)
+
+async function searchByTitle() {
+  titleSearchError.value = null
+  titleSearchResults.value = []
+  const q = mediaTitleQuery.value.trim()
+  if (!q) return
+  titleSearchLoading.value = true
+  try {
+    const res = await window.electron.ipcRenderer.invoke('media:search-titles', q)
+    if (!res.success) throw new Error(res.error)
+    titleSearchResults.value = res.results || []
+    if (!titleSearchResults.value.length) titleSearchError.value = `No results found for "${q}" on IAFD`
+  } catch (e) {
+    titleSearchError.value = e.message
+  } finally {
+    titleSearchLoading.value = false
+  }
+}
+
+async function pickTitleResult(item) {
+  mediaUrl.value = item.url
+  mediaMode.value = 'url'
+  titleSearchResults.value = []
+  mediaTitleQuery.value = ''
+  await scrapeMedia()
+}
 
 async function scrapeMedia() {
   mediaError.value = null
@@ -191,6 +241,7 @@ async function scrapeMedia() {
     if (!res.success) throw new Error(res.error)
 
     mediaMeta.value = res.meta || {}
+    mediaSaveType.value = 'full'
 
     // Match performers against local DB
     const allP = await window.db.performers.getAll({ limit: 9999 })
@@ -198,7 +249,8 @@ async function scrapeMedia() {
     for (const p of (allP || [])) lowerMap[p.name.toLowerCase()] = p
     mediaMatches.value = (res.names || []).map(name => ({
       name,
-      performer: lowerMap[name.toLowerCase()] || null
+      performer: lowerMap[name.toLowerCase()] || null,
+      included: true
     }))
 
     // Check if a video with this iafd_link already exists
@@ -217,9 +269,10 @@ async function saveToLibrary() {
   const meta = mediaMeta.value || {}
 
   try {
-    // Create new performers for unmatched ones, then collect all ids
+    // Create new performers for unmatched ones (only included), then collect all ids
     const performerIds = []
-    for (const m of mediaMatches.value) {
+    const includedMatches = mediaMatches.value.filter(m => m.included)
+    for (const m of includedMatches) {
       if (m.performer) {
         performerIds.push(m.performer.id)
       } else {
@@ -228,7 +281,6 @@ async function saveToLibrary() {
         const created = await window.db.performers.create({ name: m.name, slug })
         if (created?.id) {
           performerIds.push(created.id)
-          // Sync new performer
           await window.db.syncQueue.add('performers', created.id, 'create', { id: created.id, name: m.name, slug })
         }
       }
@@ -267,6 +319,7 @@ async function saveToLibrary() {
         published_at: meta.published_at || existingVideo.value.published_at || null,
         country_of_origin: meta.country_of_origin || existingVideo.value.country_of_origin || null,
         duration: meta.duration || existingVideo.value.duration || null,
+        synopsis: meta.synopsis || existingVideo.value.synopsis || null,
         iafd_link: url,
         ...(studioId ? { studio_id: studioId } : {}),
       }
@@ -285,7 +338,7 @@ async function saveToLibrary() {
       const createData = {
         title,
         slug,
-        video_type: 'full',
+        video_type: mediaSaveType.value,
         is_published: 1,
         iafd_link: url,
         director: meta.director || null,
@@ -293,6 +346,7 @@ async function saveToLibrary() {
         published_at: meta.published_at || null,
         country_of_origin: meta.country_of_origin || null,
         duration: meta.duration || null,
+        synopsis: meta.synopsis || null,
         studio_id: studioId,
       }
       const created = await window.db.videos.create(createData)
@@ -308,11 +362,8 @@ async function saveToLibrary() {
 
     pushAfterWrite()
 
-    // Reset
-    mediaUrl.value = ''
-    mediaMatches.value = []
-    mediaMeta.value = null
-    existingVideo.value = null
+    // Redirect to edit page
+    router.push({ name: 'EditMedia', params: { id: videoId } })
   } catch (e) {
     toast.add(e.message || 'Failed to save.', 'error')
   } finally {
@@ -326,7 +377,37 @@ async function saveToLibrary() {
     <Sidebar />
 
     <div class="flex-1 flex flex-col overflow-hidden">
-      <TopBar title="Scraper" />
+      <!-- Tab header matching AddContent style -->
+      <header class="flex items-center gap-4 px-6 py-3 shrink-0 border-b border-gray-200 bg-white">
+        <div class="flex gap-1">
+          <button class="px-5 py-2 text-sm font-semibold rounded-xl transition bg-[#0B3D91] text-white">Scraper</button>
+          <button
+            class="px-5 py-2 text-sm font-semibold rounded-xl transition text-gray-500 hover:text-[#0B3D91] hover:bg-[#0B3D91]/5"
+            @click="router.push({ name: 'AddMedia' })"
+          >Add Media</button>
+          <button
+            class="px-5 py-2 text-sm font-semibold rounded-xl transition text-gray-500 hover:text-[#0B3D91] hover:bg-[#0B3D91]/5"
+            @click="router.push({ name: 'AddActress' })"
+          >Add Performer</button>
+          <button
+            class="px-5 py-2 text-sm font-semibold rounded-xl transition text-gray-500 hover:text-[#0B3D91] hover:bg-[#0B3D91]/5"
+            @click="router.push({ name: 'BulkAddMedia' })"
+          >Bulk Add</button>
+          <button
+            class="px-5 py-2 text-sm font-semibold rounded-xl transition text-gray-500 hover:text-pink-600 hover:bg-pink-50"
+            @click="router.push({ name: 'BulkAddPictureSets' })"
+          >Bulk Add Pics</button>
+        </div>
+        <div class="ml-auto flex items-center gap-3">
+          <div class="text-right">
+            <p class="text-sm font-medium text-[#111111]">{{ auth.user?.firstname || auth.user?.name || 'User' }}</p>
+            <p class="text-xs text-gray-500">{{ auth.user?.email || '' }}</p>
+          </div>
+          <div class="w-9 h-9 rounded-full bg-[#0B3D91] flex items-center justify-center text-sm font-bold text-white">
+            {{ (auth.user?.firstname || auth.user?.name || 'U').charAt(0).toUpperCase() }}
+          </div>
+        </div>
+      </header>
 
       <div class="flex-1 overflow-y-auto bg-[#F8F9FF] p-8">
 
@@ -347,20 +428,35 @@ async function saveToLibrary() {
         <!-- ═══════════════ PERFORMER SCRAPER ═══════════════ -->
         <template v-if="section === 'performer'">
           <h1 class="text-2xl font-bold text-[#111111] mb-1">Performer Scraper</h1>
-          <p class="text-sm text-gray-400 mb-6">Look up performer info from IAFD by name or direct link.</p>
+          <p class="text-sm text-gray-400 mb-4">Look up performer info from IAFD or AFDB by name or direct link.</p>
+
+          <!-- Source toggle: IAFD / AFDB -->
+          <div class="flex gap-2 mb-3">
+            <button
+              class="px-3 py-1 text-xs font-semibold rounded-full transition"
+              :class="scrapeSource === 'iafd' ? 'bg-[#0B3D91] text-white' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'"
+              @click="scrapeSource = 'iafd'; error = null"
+            >IAFD</button>
+            <button
+              class="px-3 py-1 text-xs font-semibold rounded-full transition"
+              :class="scrapeSource === 'afdb' ? 'bg-[#0B3D91] text-white' : 'bg-gray-100 text-gray-500 hover:bg-gray-200'"
+              @click="scrapeSource = 'afdb'; mode = 'url'; error = null"
+            >AFDB</button>
+          </div>
 
           <!-- Mode toggle -->
           <div class="flex gap-2 mb-4">
             <button
               class="px-4 py-1.5 text-sm font-semibold rounded-lg transition"
               :class="mode === 'name' ? 'bg-[#0B3D91] text-white' : 'bg-white border border-gray-200 text-gray-500 hover:border-[#0B3D91]'"
+              :disabled="scrapeSource === 'afdb'"
               @click="mode = 'name'"
             >Search by Name</button>
             <button
               class="px-4 py-1.5 text-sm font-semibold rounded-lg transition"
               :class="mode === 'url' ? 'bg-[#0B3D91] text-white' : 'bg-white border border-gray-200 text-gray-500 hover:border-[#0B3D91]'"
               @click="mode = 'url'"
-            >Paste IAFD URL</button>
+            >Paste URL</button>
           </div>
 
           <!-- Input -->
@@ -387,7 +483,7 @@ async function saveToLibrary() {
               <input
                 v-model="urlQuery"
                 type="text"
-                placeholder="https://www.iafd.com/person.rme/id=..."
+                :placeholder="scrapeSource === 'afdb' ? 'https://www.adultfilmdatabase.com/actor/...' : 'https://www.iafd.com/person.rme/id=...'"
                 class="flex-1 px-4 py-2.5 rounded-lg bg-[#F0F4FF] border border-gray-200 text-sm text-[#111111] placeholder-gray-400 outline-none focus:border-[#0B3D91] transition"
                 @keydown.enter="runSearch"
               />
@@ -508,11 +604,79 @@ async function saveToLibrary() {
         <!-- ═══════════════ MEDIA SCRAPER ═══════════════ -->
         <template v-if="section === 'media'">
           <h1 class="text-2xl font-bold text-[#111111] mb-1">Media Scraper</h1>
-          <p class="text-sm text-gray-400 mb-6">Paste an IAFD title URL to extract media info and performers. Creates a new entry or updates an existing one.</p>
+          <p class="text-sm text-gray-400 mb-6">Search by title or paste an IAFD URL to extract media info and performers.</p>
 
-          <!-- URL input -->
+          <!-- Mode toggle -->
+          <div class="flex gap-2 mb-4">
+            <button
+              class="px-4 py-1.5 text-sm font-semibold rounded-lg transition"
+              :class="mediaMode === 'title' ? 'bg-[#0B3D91] text-white' : 'bg-white border border-gray-200 text-gray-500 hover:border-[#0B3D91]'"
+              @click="mediaMode = 'title'; titleSearchResults = []; mediaError = null"
+            >Search by Title</button>
+            <button
+              class="px-4 py-1.5 text-sm font-semibold rounded-lg transition"
+              :class="mediaMode === 'url' ? 'bg-[#0B3D91] text-white' : 'bg-white border border-gray-200 text-gray-500 hover:border-[#0B3D91]'"
+              @click="mediaMode = 'url'; titleSearchResults = []; mediaError = null"
+            >Paste IAFD URL</button>
+          </div>
+
+          <!-- Input area -->
           <div class="bg-white rounded-2xl border border-gray-200 p-6 mb-6">
-            <div class="flex gap-3">
+
+            <!-- Title search mode -->
+            <div v-if="mediaMode === 'title'">
+              <div class="flex gap-3">
+                <input
+                  v-model="mediaTitleQuery"
+                  type="text"
+                  placeholder="e.g. Reign of Tera 3"
+                  class="flex-1 px-4 py-2.5 rounded-lg bg-[#F0F4FF] border border-gray-200 text-sm text-[#111111] placeholder-gray-400 outline-none focus:border-[#0B3D91] transition"
+                  @keydown.enter="searchByTitle"
+                />
+                <button
+                  class="px-6 py-2.5 bg-[#0B3D91] hover:bg-[#0B3D91]/90 text-white text-sm font-semibold rounded-lg transition disabled:opacity-50 flex items-center gap-2"
+                  :disabled="titleSearchLoading || !mediaTitleQuery.trim()"
+                  @click="searchByTitle"
+                >
+                  <svg v-if="titleSearchLoading" class="w-4 h-4 animate-spin" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 12a8 8 0 018-8"/></svg>
+                  {{ titleSearchLoading ? 'Searching…' : 'Search' }}
+                </button>
+              </div>
+              <p v-if="titleSearchLoading" class="mt-3 text-xs text-gray-400">Searching IAFD — this may take 15–30 seconds…</p>
+              <p v-if="titleSearchError" class="mt-3 text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{{ titleSearchError }}</p>
+
+              <!-- Search results list -->
+              <div v-if="titleSearchResults.length" class="mt-4 border border-gray-200 rounded-xl overflow-hidden">
+                <div class="px-4 py-2 bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-500 uppercase tracking-wide">
+                  {{ titleSearchResults.length }} result{{ titleSearchResults.length !== 1 ? 's' : '' }} — click to scrape
+                </div>
+                <div class="divide-y divide-gray-100 max-h-96 overflow-y-auto">
+                  <button
+                    v-for="item in titleSearchResults"
+                    :key="item.url"
+                    class="w-full flex items-center gap-4 px-4 py-3 hover:bg-[#F0F4FF] transition text-left group"
+                    :disabled="mediaLoading"
+                    @click="pickTitleResult(item)"
+                  >
+                    <div class="flex-1 min-w-0">
+                      <p class="text-sm font-semibold text-[#111111] group-hover:text-[#0B3D91]">{{ item.title }}</p>
+                      <p v-if="item.aka" class="text-xs text-gray-400 italic truncate">AKA: {{ item.aka }}</p>
+                      <p class="text-xs text-gray-400 truncate mt-0.5">
+                        <span v-if="item.year">{{ item.year }}</span>
+                        <span v-if="item.year && item.studio"> · </span>
+                        <span v-if="item.studio">{{ item.studio }}</span>
+                      </p>
+                    </div>
+                    <svg class="w-4 h-4 text-gray-300 group-hover:text-[#0B3D91] shrink-0 transition" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- URL mode -->
+            <div v-else class="flex gap-3">
               <input
                 v-model="mediaUrl"
                 type="text"
@@ -529,6 +693,7 @@ async function saveToLibrary() {
                 {{ mediaLoading ? 'Scraping…' : 'Scrape' }}
               </button>
             </div>
+
             <p v-if="mediaLoading" class="mt-3 text-xs text-gray-400">Opening a headless browser — this takes 15–30 seconds…</p>
             <p v-if="mediaError" class="mt-3 text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{{ mediaError }}</p>
           </div>
@@ -538,25 +703,36 @@ async function saveToLibrary() {
 
             <!-- Left: performer matches -->
             <div class="w-72 shrink-0 bg-white rounded-2xl border border-gray-200 p-5">
-              <h2 class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">
-                Cast
-                <span class="ml-1 text-[#0B3D91]">({{ mediaMatches.filter(m => m.performer).length }}/{{ mediaMatches.length }} in library)</span>
-              </h2>
+              <div class="flex items-center justify-between mb-3">
+                <h2 class="text-xs font-semibold text-gray-500 uppercase tracking-wide">
+                  Cast
+                  <span class="ml-1 text-[#0B3D91]">({{ mediaMatches.filter(m => m.performer).length }}/{{ mediaMatches.length }} in library)</span>
+                </h2>
+                <button
+                  class="text-xs text-gray-400 hover:text-[#0B3D91] transition"
+                  @click="mediaMatches.forEach(m => m.included = !mediaMatches.every(x => x.included))"
+                >toggle all</button>
+              </div>
               <div class="space-y-1.5 max-h-96 overflow-y-auto">
-                <div
+                <label
                   v-for="m in mediaMatches"
                   :key="m.name"
-                  class="flex items-center gap-2.5 px-3 py-2 rounded-lg"
-                  :class="m.performer ? 'bg-green-50' : 'bg-gray-50'"
+                  class="flex items-center gap-2.5 px-3 py-2 rounded-lg cursor-pointer transition"
+                  :class="[
+                    !m.included ? 'opacity-40' : '',
+                    m.performer ? 'bg-green-50 hover:bg-green-100' : 'bg-gray-50 hover:bg-gray-100'
+                  ]"
                 >
+                  <input type="checkbox" v-model="m.included" class="w-3.5 h-3.5 accent-[#0B3D91] shrink-0" />
                   <svg v-if="m.performer" class="w-3.5 h-3.5 text-green-600 shrink-0" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" />
                   </svg>
-                  <svg v-else class="w-3.5 h-3.5 text-gray-300 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                  <svg v-else class="w-3.5 h-3.5 text-amber-400 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
                   </svg>
-                  <span class="text-sm" :class="m.performer ? 'font-semibold text-green-800' : 'text-gray-400'">{{ m.name }}</span>
-                </div>
+                  <span class="text-sm" :class="m.performer ? 'font-semibold text-green-800' : 'text-amber-700'">{{ m.name }}</span>
+                  <span v-if="!m.performer" class="text-xs text-amber-500 ml-auto">new</span>
+                </label>
                 <p v-if="!mediaMatches.length" class="text-xs text-gray-400 py-4 text-center">No cast found.</p>
               </div>
             </div>
@@ -593,7 +769,7 @@ async function saveToLibrary() {
                 </div>
                 <div>
                   <p class="text-xs text-gray-400 mb-1">Year</p>
-                  <p class="text-sm text-[#111111]">{{ mediaMeta.published_at ? mediaMeta.published_at.slice(0,4) : '—' }}</p>
+                  <p class="text-sm text-[#111111]">{{ mediaMeta.release_year || (mediaMeta.published_at ? mediaMeta.published_at.slice(0,4) : '—') }}</p>
                 </div>
                 <div>
                   <p class="text-xs text-gray-400 mb-1">Country</p>
@@ -605,9 +781,43 @@ async function saveToLibrary() {
                 </div>
               </div>
 
-              <div class="border-t border-gray-100 pt-4">
+              <!-- Synopsis — full width, shown only when scraped -->
+              <div v-if="mediaMeta.synopsis" class="mt-4 pt-4 border-t border-gray-100">
+                <p class="text-xs text-gray-400 mb-1">Synopsis</p>
+                <p class="text-sm text-[#111111] leading-relaxed">{{ mediaMeta.synopsis }}</p>
+              </div>
+
+              <div class="border-t border-gray-100 pt-4 flex flex-col gap-4">
+                <!-- Media type selector -->
+                <div v-if="!existingVideo">
+                  <p class="text-xs text-gray-400 mb-2">Save as</p>
+                  <div class="flex gap-2">
+                    <button
+                      class="px-4 py-1.5 rounded-full text-sm font-semibold transition border"
+                      :class="mediaSaveType === 'full'
+                        ? 'bg-[#0B3D91] border-[#0B3D91] text-white'
+                        : 'bg-transparent border-gray-200 text-gray-500 hover:border-[#0B3D91]'"
+                      @click="mediaSaveType = 'full'"
+                    >Full Video</button>
+                    <button
+                      class="px-4 py-1.5 rounded-full text-sm font-semibold transition border"
+                      :class="mediaSaveType === 'picture'
+                        ? 'bg-pink-600 border-pink-500 text-white'
+                        : 'bg-transparent border-gray-200 text-gray-500 hover:border-pink-500'"
+                      @click="mediaSaveType = 'picture'"
+                    >Picture Set</button>
+                    <button
+                      class="px-4 py-1.5 rounded-full text-sm font-semibold transition border"
+                      :class="mediaSaveType === 'scene'
+                        ? 'bg-violet-600 border-violet-500 text-white'
+                        : 'bg-transparent border-gray-200 text-gray-500 hover:border-violet-500'"
+                      @click="mediaSaveType = 'scene'"
+                    >Scene</button>
+                  </div>
+                </div>
+
                 <button
-                  class="px-6 py-2.5 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition disabled:opacity-50 flex items-center gap-2"
+                  class="px-6 py-2.5 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition disabled:opacity-50 flex items-center gap-2 self-start"
                   :disabled="saving"
                   @click="saveToLibrary"
                 >
@@ -619,11 +829,11 @@ async function saveToLibrary() {
           </div>
 
           <!-- Empty state -->
-          <div v-else-if="!mediaLoading && !mediaError" class="text-center py-20 text-gray-400">
+          <div v-else-if="!mediaLoading && !mediaError && !titleSearchResults.length" class="text-center py-20 text-gray-400">
             <svg class="w-12 h-12 mx-auto mb-3 opacity-30" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z" />
             </svg>
-            <p class="text-sm">Paste an IAFD title URL to get started</p>
+            <p class="text-sm">Search by title or paste an IAFD URL to get started</p>
           </div>
         </template>
 

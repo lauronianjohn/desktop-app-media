@@ -2,8 +2,6 @@
 import { ref } from 'vue'
 import logoUrl from '../assets/logo.png'
 import { useRouter, useRoute } from 'vue-router'
-import { useAuthStore } from '../stores/auth.js'
-import { useToastStore } from '../stores/toast.js'
 
 defineProps({
   showFilter: { type: Boolean, default: false },
@@ -14,28 +12,22 @@ const emit = defineEmits(['filter'])
 
 const router = useRouter()
 const route = useRoute()
-const auth = useAuthStore()
-const toast = useToastStore()
 // Persist collapsed state across page navigations
 const collapsed = ref(localStorage.getItem('sidebar-collapsed') !== 'false')
-
-async function handleLogout() {
-  await auth.logout()
-  toast.add('Logged out successfully.', 'info')
-  router.push({ name: 'Login' })
-}
 
 const toggleCollapse = () => {
   collapsed.value = !collapsed.value
   localStorage.setItem('sidebar-collapsed', collapsed.value)
 }
 
+const quitApp = () => window.api.quitApp()
+
 const navItems = [
   { name: 'Home', icon: 'grid', route: 'Home' },
   { name: 'Media', icon: 'media', route: 'Media' },
   { name: 'Performers', icon: 'rocket', route: 'Actress' },
   { name: 'Media Identifier', icon: 'lens', route: 'MediaIdentifier' },
-  { name: 'Scraper', icon: 'scraper', route: 'Scraper' },
+  { name: 'Add / Scraper', icon: 'add', route: 'Scraper' },
 ]
 </script>
 
@@ -89,6 +81,11 @@ const navItems = [
           <circle cx="12" cy="12" r="3" />
           <path stroke-linecap="round" d="M12 2v4M12 18v4M4.22 4.22l2.83 2.83M16.95 16.95l2.83 2.83M2 12h4M18 12h4M4.22 19.78l2.83-2.83M16.95 7.05l2.83-2.83" />
         </svg>
+        <!-- Add / Scraper (plus circle) -->
+        <svg v-else-if="item.icon === 'add'" class="w-6 h-6 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" />
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v8M8 12h8" />
+        </svg>
         <!-- Label -->
         <span v-if="!collapsed" class="text-base font-medium">{{ item.name }}</span>
       </button>
@@ -131,7 +128,7 @@ const navItems = [
         class="flex items-center gap-3 rounded-lg text-gray-500 hover:text-white hover:bg-red-500 transition"
         :class="collapsed ? 'p-2 justify-center' : 'px-3 py-2'"
         title="Exit"
-        @click="router.push({ name: 'Welcome' })"
+        @click="quitApp"
       >
         <svg class="w-6 h-6 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />

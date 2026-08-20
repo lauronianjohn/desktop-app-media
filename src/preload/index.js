@@ -4,6 +4,7 @@ import { electronAPI } from '@electron-toolkit/preload'
 // Custom APIs for renderer
 const api = {
   selectDirectory: () => ipcRenderer.invoke('select-directory'),
+  selectDirectories: () => ipcRenderer.invoke('select-directories'),
   getVideoThumbnail: (filePath) => ipcRenderer.invoke('get-video-thumbnail', filePath),
   selectFile: (filters) => ipcRenderer.invoke('select-file', filters),
   selectFiles: (filters) => ipcRenderer.invoke('select-files', filters),
@@ -17,6 +18,8 @@ const api = {
   uploadFile: (filePath, uploadUrl, authToken) => ipcRenderer.invoke('upload-file', filePath, uploadUrl, authToken),
   getVideoDuration: (filePath) => ipcRenderer.invoke('video:get-duration', filePath),
   proxyImage: (url) => ipcRenderer.invoke('image:proxy', url),
+  quitApp: () => ipcRenderer.invoke('app:quit'),
+  openPath: (filePath) => ipcRenderer.invoke('shell:openPath', filePath),
   scene: {
     detect: (filePath, threshold, minDurationSeconds) => ipcRenderer.invoke('scene:detect', { filePath, threshold, minDurationSeconds }),
     cut:    (filePath, scenes)    => ipcRenderer.invoke('scene:cut',    { filePath, scenes })
@@ -41,7 +44,13 @@ const db = {
     getPerformerIds: (videoId) => ipcRenderer.invoke('db:videos:getPerformerIds', videoId),
     bulkUpdateLocalPaths: (updates) => ipcRenderer.invoke('db:videos:bulkUpdateLocalPaths', updates),
     getDistinctValues: (column) => ipcRenderer.invoke('db:videos:getDistinctValues', column),
-    getDistinctKeywords: () => ipcRenderer.invoke('db:videos:getDistinctKeywords')
+    getDistinctKeywords: () => ipcRenderer.invoke('db:videos:getDistinctKeywords'),
+    renameFilterValue: (column, oldValue, newValue) => ipcRenderer.invoke('db:videos:renameFilterValue', column, oldValue, newValue),
+    deleteFilterValue: (column, value) => ipcRenderer.invoke('db:videos:deleteFilterValue', column, value),
+    renameKeyword: (oldKw, newKw) => ipcRenderer.invoke('db:videos:renameKeyword', oldKw, newKw),
+    deleteKeyword: (kw) => ipcRenderer.invoke('db:videos:deleteKeyword', kw),
+    checkPaths: (paths) => ipcRenderer.invoke('db:videos:checkPaths', paths),
+    checkTitles: (titles) => ipcRenderer.invoke('db:videos:checkTitles', titles)
   },
   performers: {
     getAll: (filters) => ipcRenderer.invoke('db:performers:getAll', filters),
@@ -53,7 +62,13 @@ const db = {
     bulkInsert: (items) => ipcRenderer.invoke('db:performers:bulkInsert', items),
     count: (filters) => ipcRenderer.invoke('db:performers:count', filters),
     setVideoPerformers: (videoId, performerIds) => ipcRenderer.invoke('db:performers:setVideoPerformers', videoId, performerIds),
-    bulkUpdateProfileImagePaths: (updates) => ipcRenderer.invoke('db:performers:bulkUpdateProfileImagePaths', updates)
+    bulkUpdateProfileImagePaths: (updates) => ipcRenderer.invoke('db:performers:bulkUpdateProfileImagePaths', updates),
+    getDistinctAttributeValues: (column) => ipcRenderer.invoke('db:performers:getDistinctAttributeValues', column),
+    renameAttributeValue: (column, oldValue, newValue) => ipcRenderer.invoke('db:performers:renameAttributeValue', column, oldValue, newValue),
+    deleteAttributeValue: (column, value) => ipcRenderer.invoke('db:performers:deleteAttributeValue', column, value),
+    getDistinctCsvAttributeValues: (column) => ipcRenderer.invoke('db:performers:getDistinctCsvAttributeValues', column),
+    renameCsvAttributeValue: (column, oldValue, newValue) => ipcRenderer.invoke('db:performers:renameCsvAttributeValue', column, oldValue, newValue),
+    deleteCsvAttributeValue: (column, value) => ipcRenderer.invoke('db:performers:deleteCsvAttributeValue', column, value)
   },
   categories: {
     getAll: () => ipcRenderer.invoke('db:categories:getAll'),
@@ -108,6 +123,13 @@ const db = {
     create: (data) => ipcRenderer.invoke('db:awards:create', data),
     update: (id, data) => ipcRenderer.invoke('db:awards:update', id, data),
     delete: (id) => ipcRenderer.invoke('db:awards:delete', id)
+  },
+  videoImages: {
+    getByVideoId: (videoId) => ipcRenderer.invoke('db:videoImages:getByVideoId', videoId),
+    create: (data) => ipcRenderer.invoke('db:videoImages:create', data),
+    delete: (id) => ipcRenderer.invoke('db:videoImages:delete', id),
+    setPrimary: (videoId, imageId) => ipcRenderer.invoke('db:videoImages:setPrimary', videoId, imageId),
+    setByVideoId: (videoId, images) => ipcRenderer.invoke('db:videoImages:setByVideoId', videoId, images),
   },
   characters: {
     get: () => ipcRenderer.invoke('db:characters:get'),

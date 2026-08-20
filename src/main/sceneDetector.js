@@ -1,5 +1,6 @@
 import { spawn } from 'child_process'
 import path from 'path'
+import fs from 'fs'
 import ffmpegStatic from 'ffmpeg-static'
 import ffprobeStatic from 'ffprobe-static'
 
@@ -17,7 +18,18 @@ const FFMPEG = resolvebin(
 )
 const FFPROBE = resolvebin(ffprobeStatic.path, 'ffprobe.exe')
 
-const DEFAULT_THRESHOLD = 0.4 // 0.0–1.0: lower = more sensitive
+// PySceneDetect standalone exe path
+function getPySceneDetectExe() {
+  // Packaged: lives in resources/
+  const packed = path.join(process.resourcesPath, 'scene_detect.exe')
+  if (fs.existsSync(packed)) return packed
+  // Dev: built into resources/ folder in project root
+  const dev = path.join(process.cwd(), 'resources', 'scene_detect.exe')
+  if (fs.existsSync(dev)) return dev
+  return null
+}
+
+const DEFAULT_THRESHOLD = 0.6 // 0.0–1.0: lower = more sensitive
 
 function toTimeString(totalSeconds) {
   const h = Math.floor(totalSeconds / 3600)
@@ -50,18 +62,43 @@ export function getDuration(filePath) {
 }
 
 /**
- * Detect scene boundaries in a video file using FFmpeg's scene filter.
- *
- * @param {string} filePath  Absolute path to the source mp4
- * @param {number} threshold Scene change sensitivity (0.0–1.0, default 0.4)
- * @returns {Promise<Array<{id, title, startSeconds, endSeconds, startTime, endTime}>>}
+ * Detect scenes using PySceneDetect (AI-based, much more accurate).
+ * Returns same format as detectScenesFFmpeg.
  */
-export async function detectScenes(filePath, threshold = DEFAULT_THRESHOLD, minDurationSeconds = 0) {
+function detectScenesWithPySceneDetect(filePath, threshold, minDurationSeconds, exePath) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(exePath, [
+      filePath,
+      String(threshold),
+      String(minDurationSeconds)
+    ])
+
+    let stdout = ''
+    let stderr = ''
+    proc.stdout.on('data', (chunk) => { stdout += chunk.toString() })
+    proc.stderr.on('data', (chunk) => { stderr += chunk.toString() })
+
+    proc.on('close', (code) => {
+      try {
+        const result = JSON.parse(stdout.trim())
+        if (!result.success) return reject(new Error(result.error || 'PySceneDetect failed'))
+        resolve(result.scenes)
+      } catch {
+        reject(new Error(stderr || `PySceneDetect exited with code ${code}`))
+      }
+    })
+
+    proc.on('error', reject)
+  })
+}
+
+/**
+ * Fallback: detect scenes using FFmpeg pixel-diff method.
+ */
+async function detectScenesFFmpeg(filePath, threshold, minDurationSeconds) {
   const duration = await getDuration(filePath)
 
   const sceneBoundaries = await new Promise((resolve, reject) => {
-    // select filter picks frames where scene-change score > threshold
-    // showinfo prints pts_time for each selected frame to stderr
     const proc = spawn(FFMPEG, [
       '-i', filePath,
       '-filter:v', `select='gt(scene,${threshold})',showinfo`,
@@ -80,7 +117,6 @@ export async function detectScenes(filePath, threshold = DEFAULT_THRESHOLD, minD
       let match
       while ((match = re.exec(stderr)) !== null) {
         const t = parseFloat(match[1])
-        // Skip near-zero timestamps — the first frame always scores as a scene
         if (t > 0.5) boundaries.push(parseFloat(t.toFixed(3)))
       }
       resolve(boundaries)
@@ -89,7 +125,6 @@ export async function detectScenes(filePath, threshold = DEFAULT_THRESHOLD, minD
     proc.on('error', reject)
   })
 
-  // Merge boundaries that are closer together than minDurationSeconds
   let filteredBoundaries = [0]
   if (minDurationSeconds > 0) {
     for (const b of sceneBoundaries.slice(1)) {
@@ -114,4 +149,23 @@ export async function detectScenes(filePath, threshold = DEFAULT_THRESHOLD, minD
       endTime: toTimeString(end)
     }
   })
+}
+
+/**
+ * Detect scene boundaries. Uses PySceneDetect if available, falls back to FFmpeg.
+ *
+ * @param {string} filePath  Absolute path to the source video
+ * @param {number} threshold Scene change sensitivity (0.0–1.0, default 0.6)
+ * @param {number} minDurationSeconds  Minimum scene duration in seconds
+ * @returns {Promise<Array<{id, title, startSeconds, endSeconds, startTime, endTime}>>}
+ */
+export async function detectScenes(filePath, threshold = DEFAULT_THRESHOLD, minDurationSeconds = 0) {
+  const pyExe = getPySceneDetectExe()
+  if (pyExe) {
+    return await detectScenesWithPySceneDetect(filePath, threshold, minDurationSeconds, pyExe)
+  }
+  throw new Error('scene_detect.exe not found in resources. Run build-scene-detector.bat first.')
+
+  // FFmpeg fallback (disabled — uncomment to re-enable)
+  // return detectScenesFFmpeg(filePath, threshold, minDurationSeconds)
 }

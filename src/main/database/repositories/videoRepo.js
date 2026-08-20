@@ -1,18 +1,20 @@
 import { getDatabase } from '../index.js'
 
-const COLS = `id, category_id, studio_id, uploaded_by, title, alternative_title, slug, description,
+const COLS = `id, category_id, studio_id, uploaded_by, title, alternative_title, slug, description, synopsis,
   video_path, local_video_path, thumbnail_path, local_thumbnail_path, file_size, duration, mime_type,
   views_count, average_rating, ratings_count, is_published, published_at,
   video_type, parent_video_id, scene_number,
   topic, location, distributor, cast_scene, clothing, cumshot_location, keywords, is_interracial, is_lesbian,
-  gender, ethnicity, iafd_link, director, country_of_origin, quality, created_at, updated_at`
+  gender, ethnicity, iafd_link, director, country_of_origin, quality, created_at, updated_at,
+  start_time_seconds, end_time_seconds`
 
-const VALS = `@id, @category_id, @studio_id, @uploaded_by, @title, @alternative_title, @slug, @description,
+const VALS = `@id, @category_id, @studio_id, @uploaded_by, @title, @alternative_title, @slug, @description, @synopsis,
   @video_path, @local_video_path, @thumbnail_path, @local_thumbnail_path, @file_size, @duration, @mime_type,
   @views_count, @average_rating, @ratings_count, @is_published, @published_at,
   @video_type, @parent_video_id, @scene_number,
   @topic, @location, @distributor, @cast_scene, @clothing, @cumshot_location, @keywords, @is_interracial, @is_lesbian,
-  @gender, @ethnicity, @iafd_link, @director, @country_of_origin, @quality, @created_at, @updated_at`
+  @gender, @ethnicity, @iafd_link, @director, @country_of_origin, @quality, @created_at, @updated_at,
+  @start_time_seconds, @end_time_seconds`
 
 // Returns true if a path looks like a local file path (Windows or Unix absolute)
 function isLocalPath(p) {
@@ -32,6 +34,7 @@ function mapData(data) {
     title: data.title,
     slug: data.slug || null,
     description: data.description || null,
+    synopsis: data.synopsis || null,
     // Only store HTTP(S) URLs in video_path/thumbnail_path; local paths go to local_* columns
     video_path: isLocalPath(rawVideo) ? null : rawVideo,
     local_video_path: data.local_video_path || (isLocalPath(rawVideo) ? rawVideo : null),
@@ -65,7 +68,9 @@ function mapData(data) {
     country_of_origin: data.country_of_origin || null,
     quality: data.quality || null,
     created_at: data.created_at || new Date().toISOString(),
-    updated_at: data.updated_at || new Date().toISOString()
+    updated_at: data.updated_at || new Date().toISOString(),
+    start_time_seconds: data.start_time_seconds ?? null,
+    end_time_seconds: data.end_time_seconds ?? null,
   }
 }
 
@@ -74,6 +79,14 @@ function multiLike(col, value, params) {
   if (!vals.length) return ''
   const conds = vals.map(() => `${col} LIKE ?`).join(' OR ')
   for (const v of vals) params.push(`%${v}%`)
+  return ` AND (${conds})`
+}
+
+function multiExact(col, value, params) {
+  const vals = String(value).split(',').map(v => v.trim()).filter(Boolean)
+  if (!vals.length) return ''
+  const conds = vals.map(() => `UPPER(${col}) = UPPER(?)`).join(' OR ')
+  for (const v of vals) params.push(v)
   return ` AND (${conds})`
 }
 
@@ -154,6 +167,9 @@ export function getAll(filters = {}) {
   if (filters.topic) {
     sql += multiLike('v.topic', filters.topic, params)
   }
+  if (filters.ethnicity) {
+    sql += multiLike('v.ethnicity', filters.ethnicity, params)
+  }
   if (filters.distributor) {
     sql += multiLike('v.distributor', filters.distributor, params)
   }
@@ -163,6 +179,9 @@ export function getAll(filters = {}) {
   if (filters.location) {
     sql += multiLike('v.location', filters.location, params)
   }
+  if (filters.country_of_origin) {
+    sql += multiLike('v.country_of_origin', filters.country_of_origin, params)
+  }
   if (filters.interracial) {
     sql += ' AND v.is_interracial = 1'
   }
@@ -170,7 +189,7 @@ export function getAll(filters = {}) {
     sql += ' AND v.is_lesbian = 1'
   }
   if (filters.cast_scene) {
-    sql += multiLike('v.cast_scene', filters.cast_scene, params)
+    sql += multiExact('v.cast_scene', filters.cast_scene, params)
   }
   if (filters.cumshot_location) {
     sql += multiLike('v.cumshot_location', filters.cumshot_location, params)
@@ -184,7 +203,7 @@ export function getAll(filters = {}) {
     }
   }
   if (filters.date_added) {
-    sql += " AND DATE(v.created_at) = ?"
+    sql += " AND DATE(v.created_at, 'localtime') = ?"
     params.push(filters.date_added)
   }
   if (filters.gender) {
@@ -204,20 +223,28 @@ export function getAll(filters = {}) {
   if (filters.ethnicity) {
     const eths = String(filters.ethnicity).split(',').map(e => e.trim()).filter(Boolean)
     if (eths.length) {
-      const conds = eths.map(() => 'pax.ethnicity LIKE ?').join(' OR ')
+      const conds = eths.map(() => 'LOWER(pax.ethnicity) = ?').join(' OR ')
       sql += ` AND v.id IN (
         SELECT pvx.video_id FROM performer_video pvx
         JOIN performer_attributes pax ON pvx.performer_id = pax.performer_id
         WHERE (${conds}))`
-      for (const e of eths) params.push(`%${e}%`)
+      for (const e of eths) params.push(e.toLowerCase())
     }
   }
 
-  if (filters.sort === 'recent') {
-    sql += ' ORDER BY v.created_at DESC'
-  } else {
-    sql += ' ORDER BY v.title ASC'
+  const SORT_COLS = {
+    title: 'v.title',
+    video_type: 'v.video_type',
+    distributor: 'v.distributor',
+    scene_number: 'v.scene_number',
+    year: 'v.published_at',
+    published_at: 'v.published_at',
+    created_at: 'v.created_at',
   }
+  const sortCol = SORT_COLS[filters.sort_by] || 'v.title'
+  const sortDir = filters.sort_dir === 'desc' ? 'DESC' : 'ASC'
+  const collate = sortCol === 'v.title' ? ' COLLATE NOCASE' : ''
+  sql += ` ORDER BY ${sortCol}${collate} ${sortDir}`
 
   if (filters.limit) {
     sql += ' LIMIT ?'
@@ -287,6 +314,22 @@ export function update(id, data) {
   }
 }
 
+export function checkPaths(paths) {
+  const db = getDatabase()
+  if (!paths || !paths.length) return []
+  const ph = paths.map(() => '?').join(',')
+  return db.prepare(`SELECT id, local_video_path FROM videos WHERE local_video_path IN (${ph})`).all(paths)
+}
+
+export function checkTitles(titles) {
+  const db = getDatabase()
+  if (!titles || !titles.length) return []
+  const ph = titles.map(() => '?').join(',')
+  return db.prepare(`SELECT id, title FROM videos WHERE LOWER(TRIM(title)) IN (${ph})`).all(
+    titles.map(t => t.toLowerCase().trim())
+  )
+}
+
 export function remove(id) {
   const db = getDatabase()
   db.prepare('DELETE FROM videos WHERE id = ?').run(id)
@@ -321,7 +364,7 @@ export function getPerformerIds(videoId) {
     .map(r => r.performer_id)
 }
 
-const ALLOWED_DISTINCT_COLS = new Set(['location', 'distributor', 'topic', 'clothing', 'cumshot_location', 'cast_scene', 'ethnicity'])
+const ALLOWED_DISTINCT_COLS = new Set(['location', 'distributor', 'topic', 'clothing', 'cumshot_location', 'cast_scene', 'ethnicity', 'country_of_origin'])
 
 export function getDistinctValues(column) {
   if (!ALLOWED_DISTINCT_COLS.has(column)) return []
@@ -343,6 +386,48 @@ export function getDistinctKeywords() {
     }
   }
   return [...set].sort((a, b) => a.localeCompare(b))
+}
+
+export function renameFilterValue(column, oldValue, newValue) {
+  if (!ALLOWED_DISTINCT_COLS.has(column)) throw new Error('Invalid column')
+  const db = getDatabase()
+  db.prepare(`UPDATE videos SET ${column} = ?, updated_at = datetime('now') WHERE LOWER(TRIM(${column})) = LOWER(TRIM(?))`)
+    .run(newValue.trim(), oldValue)
+}
+
+export function deleteFilterValue(column, value) {
+  if (!ALLOWED_DISTINCT_COLS.has(column)) throw new Error('Invalid column')
+  const db = getDatabase()
+  db.prepare(`UPDATE videos SET ${column} = NULL, updated_at = datetime('now') WHERE LOWER(TRIM(${column})) = LOWER(TRIM(?))`)
+    .run(value)
+}
+
+export function renameKeyword(oldKw, newKw) {
+  const db = getDatabase()
+  const rows = db.prepare(`SELECT id, keywords FROM videos WHERE keywords IS NOT NULL AND keywords != ''`).all()
+  const stmt = db.prepare(`UPDATE videos SET keywords = ?, updated_at = datetime('now') WHERE id = ?`)
+  const tx = db.transaction(() => {
+    for (const r of rows) {
+      const parts = r.keywords.split(',').map(k => k.trim()).filter(Boolean)
+      if (parts.includes(oldKw)) {
+        stmt.run(parts.map(k => k === oldKw ? newKw : k).join(', '), r.id)
+      }
+    }
+  })
+  tx()
+}
+
+export function deleteKeyword(kw) {
+  const db = getDatabase()
+  const rows = db.prepare(`SELECT id, keywords FROM videos WHERE keywords IS NOT NULL AND keywords != ''`).all()
+  const stmt = db.prepare(`UPDATE videos SET keywords = ?, updated_at = datetime('now') WHERE id = ?`)
+  const tx = db.transaction(() => {
+    for (const r of rows) {
+      const parts = r.keywords.split(',').map(k => k.trim()).filter(Boolean).filter(k => k !== kw)
+      stmt.run(parts.length ? parts.join(', ') : null, r.id)
+    }
+  })
+  tx()
 }
 
 export function bulkInsert(items) {
@@ -372,6 +457,7 @@ export function bulkInsert(items) {
       title = excluded.title,
       slug = CASE WHEN excluded.slug IS NOT NULL AND excluded.slug != '' THEN excluded.slug ELSE videos.slug END,
       description = excluded.description,
+      synopsis = excluded.synopsis,
       video_path = COALESCE(excluded.video_path, video_path),
       local_video_path = COALESCE(local_video_path, excluded.local_video_path),
       thumbnail_path = COALESCE(excluded.thumbnail_path, thumbnail_path),
@@ -493,6 +579,9 @@ export function count(filters = {}) {
   if (filters.topic) {
     sql += multiLike('v.topic', filters.topic, params)
   }
+  if (filters.ethnicity) {
+    sql += multiLike('v.ethnicity', filters.ethnicity, params)
+  }
   if (filters.distributor) {
     sql += multiLike('v.distributor', filters.distributor, params)
   }
@@ -502,6 +591,9 @@ export function count(filters = {}) {
   if (filters.location) {
     sql += multiLike('v.location', filters.location, params)
   }
+  if (filters.country_of_origin) {
+    sql += multiLike('v.country_of_origin', filters.country_of_origin, params)
+  }
   if (filters.interracial) {
     sql += ' AND v.is_interracial = 1'
   }
@@ -509,7 +601,7 @@ export function count(filters = {}) {
     sql += ' AND v.is_lesbian = 1'
   }
   if (filters.cast_scene) {
-    sql += multiLike('v.cast_scene', filters.cast_scene, params)
+    sql += multiExact('v.cast_scene', filters.cast_scene, params)
   }
   if (filters.cumshot_location) {
     sql += multiLike('v.cumshot_location', filters.cumshot_location, params)
@@ -523,7 +615,7 @@ export function count(filters = {}) {
     }
   }
   if (filters.date_added) {
-    sql += " AND DATE(v.created_at) = ?"
+    sql += " AND DATE(v.created_at, 'localtime') = ?"
     params.push(filters.date_added)
   }
   if (filters.gender) {
@@ -543,12 +635,12 @@ export function count(filters = {}) {
   if (filters.ethnicity) {
     const eths = String(filters.ethnicity).split(',').map(e => e.trim()).filter(Boolean)
     if (eths.length) {
-      const conds = eths.map(() => 'pax.ethnicity LIKE ?').join(' OR ')
+      const conds = eths.map(() => 'LOWER(pax.ethnicity) = ?').join(' OR ')
       sql += ` AND v.id IN (
         SELECT pvx.video_id FROM performer_video pvx
         JOIN performer_attributes pax ON pvx.performer_id = pax.performer_id
         WHERE (${conds}))`
-      for (const e of eths) params.push(`%${e}%`)
+      for (const e of eths) params.push(e.toLowerCase())
     }
   }
   return db.prepare(sql).get(...params).total

@@ -1,9 +1,10 @@
 <script setup>
 import { ref, computed, watch, onMounted, reactive } from 'vue'
-import { useRouter, useRoute, onBeforeRouteLeave } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import VideoModal from '../components/VideoModal.vue'
+import VideoPlayerModal from '../components/VideoPlayerModal.vue'
 import MediaFilterModal from '../components/MediaFilterModal.vue'
 import { useMediaStore } from '../stores/media.js'
 import { useFavoritesStore } from '../stores/favorites.js'
@@ -108,6 +109,30 @@ const watchHistoryStore = useWatchHistoryStore()
 const selectedVideo = ref(null)
 const showVideoModal = ref(false)
 const showMediaFilterModal = ref(false)
+const filterInitialVideoId = ref(null)
+const showVideoPlayer = ref(false)
+const playingVideoId = ref(null)
+
+const playingVideo = ref(null)
+const returnToVideo = ref(null)
+
+function onPlayVideo(id, video) {
+  playingVideoId.value = id
+  playingVideo.value = video
+  // Save whatever is currently in the modal so we can restore it when the player closes
+  returnToVideo.value = selectedVideo.value || null
+  showVideoPlayer.value = true
+}
+
+function onPlayerClose() {
+  showVideoPlayer.value = false
+  const restoreVideo = returnToVideo.value || playingVideo.value
+  if (restoreVideo) {
+    selectedVideo.value = restoreVideo
+    showVideoModal.value = true
+  }
+  returnToVideo.value = null
+}
 const search = ref('')
 const searchInput = ref('')
 
@@ -120,12 +145,12 @@ const activeFilters = reactive({
   distributors: [],
   clothings: [],
   locations: [],
+  countries: [],
   interracial: false,
   lesbian: false,
   castScenes: [],
   cumshotLocations: [],
   keywords: [],
-  dateAdded: '',
 })
 
 function applyFilters(filters) {
@@ -135,13 +160,26 @@ function applyFilters(filters) {
 }
 
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
-const activeLetter = ref(null)
-const activeType = ref(null)   // null = All, 'full', 'scene', 'picture'
-const currentPage = ref(1)
+const activeLetter = ref(localStorage.getItem('media-active-letter') || null)
+const activeType = ref(localStorage.getItem('media-active-type') || null)
+const currentPage = ref(Number(localStorage.getItem('media-current-page')) || 1)
 const viewMode = ref('grid')   // 'grid' or 'list'
 const showRightPanel = ref(true)
-const rightCollapsed = ref(false)
-const perPage = computed(() => viewMode.value === 'list' ? 20 : 18)
+const rightCollapsed = ref(localStorage.getItem('panel-right-collapsed') === 'true')
+const sortBy = ref('title')
+const sortDir = ref('asc')
+
+function setSort(col) {
+  if (sortBy.value === col) {
+    sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc'
+  } else {
+    sortBy.value = col
+    sortDir.value = 'asc'
+  }
+  currentPage.value = 1
+  load()
+}
+const perPage = computed(() => viewMode.value === 'list' ? 50 : 48)
 
 const totalPages = computed(() => Math.max(1, Math.ceil(mediaStore.total / perPage.value)))
 
@@ -171,12 +209,15 @@ function buildFilters() {
     distributor: activeFilters.distributors?.length ? activeFilters.distributors.join(',') : undefined,
     clothing: activeFilters.clothings?.length ? activeFilters.clothings.join(',') : undefined,
     location: activeFilters.locations?.length ? activeFilters.locations.join(',') : undefined,
+    country_of_origin: activeFilters.countries?.length ? activeFilters.countries.join(',') : undefined,
     interracial: activeFilters.interracial || undefined,
     lesbian: activeFilters.lesbian || undefined,
     cast_scene: activeFilters.castScenes?.length ? activeFilters.castScenes.join(',') : undefined,
     cumshot_location: activeFilters.cumshotLocations?.length ? activeFilters.cumshotLocations.join(',') : undefined,
     keywords: activeFilters.keywords?.length ? activeFilters.keywords.join(',') : undefined,
-    date_added: activeFilters.dateAdded || undefined,
+    year: activeFilters.years?.length ? activeFilters.years.join(',') : undefined,
+    sort_by: sortBy.value,
+    sort_dir: sortDir.value,
     limit: perPage.value,
     offset: (currentPage.value - 1) * perPage.value
   }
@@ -184,7 +225,9 @@ function buildFilters() {
 
 function setType(type) {
   activeType.value = activeType.value === type ? null : type
+  localStorage.setItem('media-active-type', activeType.value || '')
   currentPage.value = 1
+  localStorage.setItem('media-current-page', '1')
   load()
 }
 
@@ -194,42 +237,38 @@ async function load() {
 }
 
 onMounted(async () => {
-  const saved = mediaStore.popFilterState()
-  if (saved) {
-    searchInput.value = saved.searchInput
-    search.value = saved.search
-    Object.assign(activeFilters, saved.activeFilters)
-    activeLetter.value = saved.activeLetter
-    activeType.value = saved.activeType
-    currentPage.value = saved.currentPage
-    viewMode.value = saved.viewMode
-    showMediaFilterModal.value = saved.showFilter || false
-  } else {
-    if (route.query.q) {
-      searchInput.value = route.query.q
-      search.value = route.query.q
-    }
-    if (route.query.type) {
-      activeType.value = route.query.type
-    }
+  if (route.query.q) {
+    searchInput.value = route.query.q
+    search.value = route.query.q
+  }
+  if (route.query.type) {
+    activeType.value = route.query.type
+  }
+  if (route.query.page) {
+    currentPage.value = Number(route.query.page)
   }
   await favoritesStore.loadFavoriteVideos()
   await watchHistoryStore.loadAll('in_progress')
   await load()
-})
 
-onBeforeRouteLeave((to) => {
-  if (to.name === 'VideoPlayer') {
-    mediaStore.saveFilterState({
-      searchInput: searchInput.value,
-      search: search.value,
-      activeFilters: { ...activeFilters, years: [...(activeFilters.years || [])], studios: [...(activeFilters.studios || [])], ethnicities: [...(activeFilters.ethnicities || [])], topics: [...(activeFilters.topics || [])], distributors: [...(activeFilters.distributors || [])], clothings: [...(activeFilters.clothings || [])], locations: [...(activeFilters.locations || [])], castScenes: [...(activeFilters.castScenes || [])], cumshotLocations: [...(activeFilters.cumshotLocations || [])], keywords: [...(activeFilters.keywords || [])] },
-      activeLetter: activeLetter.value,
-      activeType: activeType.value,
-      currentPage: currentPage.value,
-      viewMode: viewMode.value,
-      showFilter: showMediaFilterModal.value,
-    })
+  // Re-open VideoModal (direct) when returning from EditMedia / SceneCutter
+  if (route.query.openVideo) {
+    const id = Number(route.query.openVideo)
+    const video = await window.db.videos.getById(id)
+    if (video) {
+      selectedVideo.value = video
+      showVideoModal.value = true
+    }
+    router.replace({ query: { ...route.query, openVideo: undefined } })
+  }
+
+  // Re-open Filter modal (with optional VideoModal inside) when returning from EditMedia
+  if (route.query.openFilter === 'true') {
+    showMediaFilterModal.value = true
+    if (route.query.openFilterVideo) {
+      filterInitialVideoId.value = Number(route.query.openFilterVideo)
+    }
+    router.replace({ query: { ...route.query, openFilter: undefined, openFilterVideo: undefined } })
   }
 })
 
@@ -238,13 +277,18 @@ watch(viewMode, () => {
   load()
 })
 
+watch(rightCollapsed, (val) => {
+  localStorage.setItem('panel-right-collapsed', val)
+})
+
 let searchTimer = null
 watch(searchInput, (val) => {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(() => {
     search.value = val
-    if (val) activeLetter.value = null
+    if (val) { activeLetter.value = null; localStorage.setItem('media-active-letter', '') }
     currentPage.value = 1
+    localStorage.setItem('media-current-page', '1')
     load()
     router.replace({ query: { ...route.query, q: val || undefined } })
   }, 500)
@@ -252,15 +296,19 @@ watch(searchInput, (val) => {
 
 function setLetter(letter) {
   activeLetter.value = activeLetter.value === letter ? null : letter
+  localStorage.setItem('media-active-letter', activeLetter.value || '')
   searchInput.value = ''
   search.value = ''
   currentPage.value = 1
+  localStorage.setItem('media-current-page', '1')
   load()
 }
 
 function goToPage(page) {
   if (page >= 1 && page <= totalPages.value) {
     currentPage.value = page
+    localStorage.setItem('media-current-page', String(page))
+    router.replace({ name: 'Media', query: { ...route.query, page: page > 1 ? page : undefined } })
     load()
   }
 }
@@ -283,6 +331,37 @@ function closeVideo() {
   selectedVideo.value = null
 }
 
+async function onEditVideo(id) {
+  closeVideo()
+  await router.replace({ name: 'Media', query: { ...route.query, openVideo: id, page: currentPage.value, type: activeType.value || undefined } })
+  router.push({ name: 'EditMedia', params: { id } })
+}
+
+async function onFilterEditVideo(id) {
+  showMediaFilterModal.value = false
+  filterInitialVideoId.value = null
+  await router.replace({ name: 'Media', query: { ...route.query, openFilter: 'true', openFilterVideo: id, page: currentPage.value, type: activeType.value || undefined } })
+  router.push({ name: 'EditMedia', params: { id } })
+}
+
+async function goToEdit(id) {
+  await router.replace({ name: 'Media', query: { ...route.query, page: currentPage.value, type: activeType.value || undefined } })
+  router.push({ name: 'EditMedia', params: { id } })
+}
+
+async function onGoToSceneCutter(id) {
+  await router.replace({ name: 'Media', query: { ...route.query, openVideo: id, page: currentPage.value } })
+  router.push({ name: 'SceneCutter', params: { id } })
+}
+
+function onVideoDeleted(id) {
+  mediaStore.items = mediaStore.items.filter(v => v.id !== id)
+  delete osThumbnails[id]
+  showVideoModal.value = false
+  selectedVideo.value = null
+  load()
+}
+
 function onVideoUpdate(updated) {
   selectedVideo.value = updated
   const idx = mediaStore.items.findIndex(v => v.id === updated.id)
@@ -300,6 +379,13 @@ function formatDuration(seconds) {
   if (h > 0) return `${h}h ${m}m`
   if (m > 0) return `${m}m ${s}s`
   return `${s}s`
+}
+
+function getVideoDuration(video) {
+  if (video.start_time_seconds != null && video.end_time_seconds != null) {
+    return Math.round(video.end_time_seconds - video.start_time_seconds)
+  }
+  return video.duration
 }
 
 const inProgress = computed(() =>
@@ -326,28 +412,6 @@ const inProgress = computed(() =>
               placeholder="Search videos..."
               class="flex-1 bg-white border border-gray-200 rounded-lg px-4 py-2 text-sm text-[#111111] placeholder-gray-400 focus:outline-none focus:border-[#0B3D91]"
             />
-            <div class="flex items-center gap-1 bg-gray-100 rounded-lg p-0.5 shrink-0">
-              <button
-                class="w-7 h-7 rounded-md flex items-center justify-center transition"
-                :class="viewMode === 'grid' ? 'bg-white shadow text-[#0B3D91]' : 'text-gray-400 hover:text-[#111111]'"
-                title="Grid view"
-                @click="viewMode = 'grid'"
-              >
-                <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
-                  <path d="M3 3h7v7H3V3zm0 11h7v7H3v-7zm11-11h7v7h-7V3zm0 11h7v7h-7v-7z"/>
-                </svg>
-              </button>
-              <button
-                class="w-7 h-7 rounded-md flex items-center justify-center transition"
-                :class="viewMode === 'list' ? 'bg-white shadow text-[#0B3D91]' : 'text-gray-400 hover:text-[#111111]'"
-                title="List view"
-                @click="viewMode = 'list'"
-              >
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" d="M4 6h16M4 12h16M4 18h16"/>
-                </svg>
-              </button>
-            </div>
             <!-- Toggle right panel -->
             <button
               class="w-7 h-7 rounded-lg flex items-center justify-center border border-gray-200 bg-white text-gray-400 hover:text-[#0B3D91] hover:border-[#0B3D91] transition shrink-0"
@@ -378,18 +442,42 @@ const inProgress = computed(() =>
             >Full Videos</button>
             <button
               class="px-4 py-1 rounded-full text-xs font-semibold transition border"
-              :class="activeType === 'scene'
-                ? 'bg-violet-600 border-violet-500 text-white'
-                : 'bg-transparent border-gray-200 text-gray-400 hover:border-violet-500 hover:text-violet-600'"
-              @click="setType('scene')"
-            >Scenes</button>
-            <button
-              class="px-4 py-1 rounded-full text-xs font-semibold transition border"
               :class="activeType === 'picture'
                 ? 'bg-pink-600 border-pink-500 text-white'
                 : 'bg-transparent border-gray-200 text-gray-400 hover:border-pink-500 hover:text-pink-600'"
               @click="setType('picture')"
             >Picture Sets</button>
+            <button
+              class="px-4 py-1 rounded-full text-xs font-semibold transition border"
+              :class="activeType === 'scene'
+                ? 'bg-violet-600 border-violet-500 text-white'
+                : 'bg-transparent border-gray-200 text-gray-400 hover:border-violet-500 hover:text-violet-600'"
+              @click="setType('scene')"
+            >Scenes</button>
+            <div class="flex-1" />
+            <!-- View toggle -->
+            <div class="flex rounded-lg border border-gray-200 overflow-hidden shrink-0">
+              <button
+                class="px-2 py-1 transition"
+                :class="viewMode === 'grid' ? 'bg-[#0B3D91] text-white' : 'bg-white text-gray-400 hover:text-[#0B3D91]'"
+                title="Grid view"
+                @click="viewMode = 'grid'"
+              >
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" />
+                </svg>
+              </button>
+              <button
+                class="px-2 py-1 transition border-l border-gray-200"
+                :class="viewMode === 'list' ? 'bg-[#0B3D91] text-white' : 'bg-white text-gray-400 hover:text-[#0B3D91]'"
+                title="List view"
+                @click="viewMode = 'list'"
+              >
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" d="M4 6h16M4 12h16M4 18h16" />
+                </svg>
+              </button>
+            </div>
           </div>
 
           <!-- Alphabet Filter -->
@@ -473,8 +561,8 @@ const inProgress = computed(() =>
                 </div>
 
                 <!-- Duration badge -->
-                <span v-if="video.duration" class="absolute bottom-2 right-2 bg-black/70 text-white text-xs px-1.5 py-0.5 rounded font-mono">
-                  {{ formatDuration(video.duration) }}
+                <span v-if="getVideoDuration(video)" class="absolute bottom-2 right-2 bg-black/70 text-white text-xs px-1.5 py-0.5 rounded font-mono">
+                  {{ formatDuration(getVideoDuration(video)) }}
                 </span>
 
                 <!-- Play overlay -->
@@ -494,21 +582,59 @@ const inProgress = computed(() =>
                   <p class="text-xs text-gray-500 mt-0.5 truncate">
                     {{ video.performers_list || video.studio_name || '—' }}
                   </p>
+                  <p v-if="video.created_at" class="text-[10px] text-[#0B3D91]/70 mt-1 font-medium">
+                    {{ new Date(video.created_at).toLocaleDateString() }}
+                  </p>
                 </div>
-                <button class="shrink-0 mt-0.5 transition" @click.stop="toggleFavorite(video)">
-                  <svg v-if="isFavorited(video.id)" class="w-5 h-5 text-red-500" fill="currentColor" viewBox="0 0 24 24">
-                    <path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z" />
-                  </svg>
-                  <svg v-else class="w-5 h-5 text-gray-400 hover:text-red-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z" />
-                  </svg>
-                </button>
+                <div class="flex items-center gap-1.5 shrink-0 mt-0.5">
+                  <button class="transition text-gray-400 hover:text-[#0B3D91]" title="Edit" @click.stop="goToEdit(video.id)">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z" />
+                    </svg>
+                  </button>
+                  <button class="transition" @click.stop="toggleFavorite(video)">
+                    <svg v-if="isFavorited(video.id)" class="w-5 h-5 text-red-500" fill="currentColor" viewBox="0 0 24 24">
+                      <path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z" />
+                    </svg>
+                    <svg v-else class="w-5 h-5 text-gray-400 hover:text-red-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                      <path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z" />
+                    </svg>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
 
           <!-- List View -->
           <div v-else class="flex flex-col gap-1.5 px-4 py-2">
+
+            <!-- Sortable Header Row -->
+            <div class="flex items-center gap-3 px-3 py-1 select-none">
+              <div class="w-28 shrink-0" />
+              <button
+                v-for="col in [
+                  { key: 'video_type', label: 'TYPE', class: 'w-14 shrink-0 text-left' },
+                  { key: 'title', label: 'TITLE', class: 'flex-1 text-left' },
+                  { key: 'distributor', label: 'DISTRIBUTOR', class: 'w-28 shrink-0 text-right' },
+                  { key: 'year', label: 'YEAR', class: 'w-12 shrink-0 text-center' },
+                  { key: 'published_at', label: 'PROD. DATE', class: 'w-24 shrink-0 text-right' },
+                  { key: 'duration', label: 'DURATION', class: 'w-14 shrink-0 text-right' },
+                ]"
+                :key="col.key"
+                :class="[col.class, 'flex items-center gap-0.5 text-[10px] font-semibold uppercase tracking-wider transition', sortBy === col.key ? 'text-[#0B3D91]' : 'text-gray-400 hover:text-[#0B3D91]', col.key === 'distributor' || col.key === 'published_at' ? 'justify-end' : col.key === 'scene_number' || col.key === 'year' ? 'justify-center' : '']"
+                @click="setSort(col.key)"
+              >
+                {{ col.label }}
+                <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                  <path v-if="sortBy === col.key && sortDir === 'asc'" stroke-linecap="round" stroke-linejoin="round" d="M5 15l7-7 7 7" />
+                  <path v-else-if="sortBy === col.key && sortDir === 'desc'" stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+                  <path v-else stroke-linecap="round" stroke-linejoin="round" d="M8 9l4-4 4 4M8 15l4 4 4-4" class="opacity-30" />
+                </svg>
+              </button>
+              <!-- spacer for edit + fav icons -->
+              <div class="w-10 shrink-0" />
+            </div>
+
             <div
               v-for="video in mediaStore.items"
               :key="video.id"
@@ -553,7 +679,7 @@ const inProgress = computed(() =>
 
               <!-- Type badge -->
               <span
-                class="shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wide"
+                class="shrink-0 w-14 text-[9px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wide"
                 :class="video.video_type === 'scene' ? 'bg-violet-100 text-violet-700' : video.video_type === 'picture' ? 'bg-pink-100 text-pink-700' : 'bg-blue-100 text-[#0B3D91]'"
               >{{ video.video_type === 'scene' ? 'Scene' : video.video_type === 'picture' ? 'Pic' : 'Full' }}</span>
 
@@ -568,13 +694,13 @@ const inProgress = computed(() =>
               <span class="shrink-0 w-28 text-xs text-gray-500 truncate text-right">{{ video.distributor || '—' }}</span>
 
               <!-- Production Year -->
-              <span class="shrink-0 w-12 text-xs text-gray-400 text-center">{{ video.created_at ? new Date(video.created_at).getFullYear() : '—' }}</span>
+              <span class="shrink-0 w-12 text-xs text-gray-400 text-center">{{ video.published_at ? new Date(video.published_at).getFullYear() : '—' }}</span>
 
-              <!-- Date Added -->
-              <span class="shrink-0 w-20 text-xs text-gray-400 text-right">{{ video.created_at ? new Date(video.created_at).toLocaleDateString() : '—' }}</span>
+              <!-- Production Date -->
+              <span class="shrink-0 w-24 text-xs text-gray-400 text-right">{{ video.published_at ? new Date(video.published_at).toLocaleDateString() : '—' }}</span>
 
               <!-- Duration -->
-              <span v-if="video.duration" class="shrink-0 text-xs text-gray-400 font-mono">{{ formatDuration(video.duration) }}</span>
+              <span class="shrink-0 w-14 text-xs text-gray-400 font-mono text-right">{{ getVideoDuration(video) ? formatDuration(getVideoDuration(video)) : '00:00' }}</span>
 
               <!-- Missing badge -->
               <div
@@ -586,6 +712,13 @@ const inProgress = computed(() =>
                 </svg>
                 Missing
               </div>
+
+              <!-- Edit -->
+              <button class="shrink-0 transition text-gray-300 hover:text-[#0B3D91]" title="Edit" @click.stop="goToEdit(video.id)">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z" />
+                </svg>
+              </button>
 
               <!-- Favorite -->
               <button class="shrink-0 transition" @click.stop="toggleFavorite(video)">
@@ -632,7 +765,7 @@ const inProgress = computed(() =>
         </div>
 
         <!-- Right Column -->
-        <div v-if="showRightPanel" class="relative flex shrink-0 transition-all duration-300" :class="rightCollapsed ? 'w-8' : 'w-64'">
+        <div v-if="showRightPanel" class="relative flex shrink-0 transition-all duration-300 h-full" :class="rightCollapsed ? 'w-8' : 'w-64'">
           <!-- Toggle button -->
           <button
             class="absolute -left-3 top-1/2 -translate-y-1/2 z-10 w-6 h-10 bg-white border border-gray-200 rounded-full flex items-center justify-center shadow-sm hover:bg-gray-50 transition"
@@ -648,11 +781,12 @@ const inProgress = computed(() =>
             <div class="w-4 border-t border-gray-200" />
             <span class="text-xs font-semibold text-gray-400 tracking-widest" style="writing-mode: vertical-rl; transform: rotate(180deg)">Favorites</span>
           </div>
-          <aside v-else class="w-64 bg-white rounded-2xl p-5 border border-gray-200 overflow-y-auto flex flex-col gap-6">
+          <aside v-else class="w-64 bg-white rounded-2xl border border-gray-200 flex flex-col h-full overflow-hidden">
 
           <!-- Continue Watching -->
-          <div>
-            <h2 class="text-xl font-bold font-serif mb-4">Continue Watching</h2>
+          <div class="flex flex-col flex-1 min-h-0 p-5 border-b border-gray-200">
+            <h2 class="text-xl font-bold font-serif mb-4 shrink-0">Continue Watching</h2>
+            <div class="flex-1 min-h-0 overflow-y-auto">
             <div v-if="inProgress.length === 0" class="text-sm text-gray-400 text-center py-4">
               Nothing in progress yet
             </div>
@@ -665,7 +799,7 @@ const inProgress = computed(() =>
               >
                 <div class="relative aspect-video bg-gray-100 rounded-xl overflow-hidden mb-2 group-hover:opacity-80 transition" @vue:mounted="loadOsThumbnail(entry)">
                   <img v-if="osThumbnails[entry.video_id]" :src="osThumbnails[entry.video_id]" class="w-full h-full object-cover" />
-                  <img v-else-if="entry.local_thumbnail_path || entry.thumbnail_path" :src="resolveImagePath(entry.local_thumbnail_path || entry.thumbnail_path)" class="w-full h-full object-cover" />
+                  <img v-else-if="(entry.local_thumbnail_path || entry.thumbnail_path) && !brokenCovers.has(entry.video_id)" :src="resolveImagePath(entry.local_thumbnail_path || entry.thumbnail_path)" class="w-full h-full object-cover" @error="brokenCovers.add(entry.video_id)" />
                   <div v-else class="w-full h-full bg-gray-200 flex items-center justify-center">
                     <svg class="w-10 h-10 text-gray-400" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
                   </div>
@@ -683,14 +817,16 @@ const inProgress = computed(() =>
                 </div>
               </div>
             </div>
+            </div>
           </div>
 
           <!-- Favorites -->
-          <div>
-            <h2 class="text-xl font-bold font-serif mb-4">
+          <div class="flex flex-col flex-1 min-h-0 p-5">
+            <h2 class="text-xl font-bold font-serif mb-4 shrink-0">
               Favorites
               <span class="text-sm font-normal text-gray-500 ml-1">({{ favoritesStore.favoriteVideos.length }})</span>
             </h2>
+            <div class="flex-1 min-h-0 overflow-y-auto">
             <div v-if="favoritesStore.favoriteVideos.length === 0" class="text-sm text-gray-400 text-center py-4">
               No favorites yet
             </div>
@@ -714,6 +850,7 @@ const inProgress = computed(() =>
                 <p class="text-sm font-medium truncate">{{ fav.title || 'Video #' + (fav.video_id || fav.id) }}</p>
               </div>
             </div>
+            </div>
           </div>
 
           </aside>
@@ -726,13 +863,25 @@ const inProgress = computed(() =>
       :video="selectedVideo"
       @close="closeVideo"
       @update="onVideoUpdate"
+      @delete="onVideoDeleted"
+      @play="onPlayVideo"
+      @edit="onEditVideo"
+      @scenecutter="onGoToSceneCutter"
+    />
+
+    <VideoPlayerModal
+      :videoId="playingVideoId"
+      :show="showVideoPlayer"
+      @close="onPlayerClose"
     />
 
     <MediaFilterModal
       :show="showMediaFilterModal"
       :initial-filters="activeFilters"
+      :initial-video-id="filterInitialVideoId"
       @close="showMediaFilterModal = false"
       @apply="applyFilters"
+      @edit="onFilterEditVideo"
     />
   </div>
 </template>

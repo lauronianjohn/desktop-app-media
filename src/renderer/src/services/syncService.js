@@ -14,6 +14,7 @@ import { useWatchHistoryStore } from '../stores/watchHistory.js'
 // Reactive sync progress — can be watched by any component
 export const syncProgress = reactive({
   active: false,
+  title: 'Syncing Data...',
   step: '',        // e.g. 'categories', 'performers'
   stepIndex: 0,    // current step number (1-based)
   totalSteps: 5,   // total entity types to sync
@@ -90,11 +91,16 @@ export async function pushPendingChanges() {
 
       // Handle watch history
       if (item.entity_type === 'watch_history') {
-        if (item.action === 'update') {
-          await watchHistoryApi.update(item.entity_id, payload)
-        } else if (item.action === 'delete') {
-          if (payload.clear_all) await watchHistoryApi.clear()
-          else await watchHistoryApi.delete(item.entity_id)
+        try {
+          if (item.action === 'update') {
+            await watchHistoryApi.update(item.entity_id, payload)
+          } else if (item.action === 'delete') {
+            if (payload.clear_all) await watchHistoryApi.clear()
+            else await watchHistoryApi.delete(item.entity_id)
+          }
+        } catch (whErr) {
+          // 404 = video doesn't exist on server (never synced or deleted) — treat as resolved
+          if (whErr?.response?.status !== 404) throw whErr
         }
         synced.push(item.id)
         continue
@@ -381,8 +387,10 @@ export async function pullFromServer() {
     // Use err.request (HTTP request was attempted) to distinguish real network errors
     // from local JS/SQLite errors (which also have !err.response but are NOT network issues)
     const isNetworkError = err.code === 'ERR_NETWORK' ||
-      err.code === 'ECONNREFUSED' || err.message === 'Network Error' ||
+      err.code === 'ECONNREFUSED' || err.code === 'ECONNABORTED' ||
+      err.message === 'Network Error' ||
       err.message?.toLowerCase().includes('network') ||
+      err.message?.toLowerCase().includes('timeout') ||
       (err.request != null && !err.response)
     if (isNetworkError) {
       logMsg('No connection — continuing with local data.')
@@ -414,6 +422,15 @@ export async function pullFromServer() {
     } catch (e) {
       logMsg(`Favorites sync error: ${e.message}`)
       console.error('[SYNC] Favorites error:', e)
+    }
+
+    try {
+      const perfFavRes = await favoriteApi.getPerformers()
+      const perfFavItems = perfFavRes.data?.data || []
+      if (perfFavItems.length) await window.db.favorites.bulkInsertPerformers(userId, perfFavItems)
+      logMsg(`Performer favorites from server: ${perfFavItems.length}`)
+    } catch (e) {
+      logMsg(`Performer favorites sync error: ${e.message}`)
     }
 
     logMsg('Syncing watch history...')
@@ -477,6 +494,7 @@ export async function pullFromServer() {
     const watchHistoryStore = useWatchHistoryStore()
     await Promise.all([
       favoritesStore.loadFavoriteVideos(),
+      favoritesStore.loadFavoritePerformers(),
       watchHistoryStore.loadAll('in_progress')
     ])
   } catch {
@@ -486,7 +504,202 @@ export async function pullFromServer() {
   syncProgress.active = false
 }
 
+async function isApiReachable() {
+  try {
+    const origin = new URL(api.defaults.baseURL).origin
+    const controller = new AbortController()
+    const tid = setTimeout(() => controller.abort(), 3000)
+    await fetch(origin, { method: 'HEAD', signal: controller.signal, cache: 'no-store' })
+    clearTimeout(tid)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// Push every local record to the server (metadata only — no file uploads).
+// Order: categories → studios → performers → videos (full first, scenes after).
+// After uploading, does a full pull so local IDs stay in sync with server.
+export async function pushAllLocalToServer() {
+  syncProgress.active = true
+  syncProgress.title = 'Uploading Local Library...'
+  syncProgress.log = []
+  syncProgress.error = null
+  syncProgress.percent = 0
+  syncProgress.totalSteps = 4
+
+  const getServerId = (res) => res.data?.data?.id || res.data?.id || null
+
+  // Try create first. On 409 (already exists), fall back to update so local wins.
+  // Returns the server-assigned ID, or null on unrecoverable error.
+  const createOrUpdate = async (api, localId, payload) => {
+    try {
+      const res = await api.create(payload)
+      return getServerId(res)
+    } catch (e) {
+      if (e?.response?.status === 409) {
+        // Server already has this record — get its ID from the error body if available,
+        // otherwise fall back to the local ID and attempt an update.
+        const existingId = e?.response?.data?.data?.id || e?.response?.data?.id || localId
+        await api.update(existingId, payload)
+        return existingId
+      }
+      throw e
+    }
+  }
+
+  try {
+    // Step 1: Categories
+    updateProgress(1, 'categories', 0, 0)
+    logMsg('Uploading categories...')
+    const localCategories = await window.db.categories.getAll()
+    let catCount = 0
+    for (const cat of localCategories) {
+      try {
+        const serverId = await createOrUpdate(categoryApi, cat.id, { id: cat.id, name: cat.name, slug: cat.slug, description: cat.description })
+        if (serverId && serverId !== cat.id) await window.db.changeId('categories', cat.id, serverId)
+        catCount++
+      } catch (e) {
+        logMsg(`Category "${cat.name}" failed: ${e.message}`)
+      }
+      updateProgress(1, 'categories', catCount, localCategories.length)
+    }
+    logMsg(`Categories: ${catCount} of ${localCategories.length} uploaded`)
+
+    // Step 2: Studios
+    updateProgress(2, 'studios', 0, 0)
+    logMsg('Uploading studios...')
+    const localStudios = await window.db.studios.getAll({ limit: 99999 })
+    let studioCount = 0
+    for (const studio of localStudios) {
+      try {
+        const serverId = await createOrUpdate(studioApi, studio.id, { id: studio.id, name: studio.name, description: studio.description })
+        if (serverId && serverId !== studio.id) await window.db.changeId('studios', studio.id, serverId)
+        studioCount++
+      } catch (e) {
+        logMsg(`Studio "${studio.name}" failed: ${e.message}`)
+      }
+      updateProgress(2, 'studios', studioCount, localStudios.length)
+    }
+    logMsg(`Studios: ${studioCount} of ${localStudios.length} uploaded`)
+
+    // Step 3: Performers
+    updateProgress(3, 'performers', 0, 0)
+    logMsg('Uploading performers...')
+    const localPerformers = await window.db.performers.getAll({ limit: 99999 })
+    let perfCount = 0
+    for (const performer of localPerformers) {
+      try {
+        const payload = {
+          id: performer.id,
+          name: performer.name,
+          is_active: performer.is_active,
+          year_active: performer.year_active,
+          profile_image_path: isLocalPath(performer.profile_image_path) ? null : (performer.profile_image_path || null),
+          // backend expects attributes nested under the 'attributes' key
+          attributes: {
+            breast_size: performer.breast_size,
+            hair_color: performer.hair_color,
+            hair_length: performer.hair_length,
+            eye_color: performer.eye_color,
+            ethnicity: performer.ethnicity,
+            body_type: performer.body_type,
+            height_cm: performer.height_cm,
+            tattoos: performer.tattoos,
+            piercings: performer.piercings,
+          },
+        }
+        const serverId = await createOrUpdate(performerApi, performer.id, payload)
+        if (serverId && serverId !== performer.id) await window.db.changeId('performers', performer.id, serverId)
+        perfCount++
+      } catch (e) {
+        logMsg(`Performer "${performer.name}" failed: ${e.message}`)
+      }
+      updateProgress(3, 'performers', perfCount, localPerformers.length)
+    }
+    logMsg(`Performers: ${perfCount} of ${localPerformers.length} uploaded`)
+
+    // Step 4: Videos — parent/full videos first so parent_video_id refs resolve
+    updateProgress(4, 'videos', 0, 0)
+    logMsg('Uploading videos...')
+    const allLocalVideos = await window.db.videos.getAll({ limit: 99999 })
+    const sortedVideos = [
+      ...allLocalVideos.filter(v => !v.parent_video_id),
+      ...allLocalVideos.filter(v => !!v.parent_video_id),
+    ]
+    let videoCount = 0
+    for (const video of sortedVideos) {
+      try {
+        const fresh = await window.db.videos.getById(video.id)
+        const freshPerformerIds = await window.db.videos.getPerformerIds(video.id)
+        const v = fresh || video
+        const payload = {
+          id: video.id,
+          title: v.title,
+          alternative_title: v.alternative_title,
+          slug: v.slug,
+          description: v.description,
+          synopsis: v.synopsis,
+          category_id: v.category_id,
+          studio_id: v.studio_id,
+          performer_ids: freshPerformerIds || [],
+          video_path: isLocalPath(v.video_path) ? null : (v.video_path || null),
+          thumbnail_path: isLocalPath(v.thumbnail_path) ? null : (v.thumbnail_path || null),
+          file_size: v.file_size,
+          duration: v.duration,
+          mime_type: v.mime_type,
+          is_published: v.is_published,
+          published_at: v.published_at,
+          video_type: v.video_type,
+          parent_video_id: v.parent_video_id,
+          scene_number: v.scene_number,
+          topic: v.topic,
+          location: v.location,
+          distributor: v.distributor,
+          cast_scene: v.cast_scene,
+          clothing: v.clothing,
+          cumshot_location: v.cumshot_location,
+          keywords: v.keywords,
+          is_interracial: v.is_interracial,
+          is_lesbian: v.is_lesbian,
+          gender: v.gender,
+          ethnicity: v.ethnicity,
+          iafd_link: v.iafd_link,
+          director: v.director,
+          country_of_origin: v.country_of_origin,
+          quality: v.quality,
+          start_time_seconds: v.start_time_seconds ?? null,
+          end_time_seconds: v.end_time_seconds ?? null,
+        }
+        const serverId = await createOrUpdate(videoApi, video.id, payload)
+        if (serverId && serverId !== video.id) await window.db.changeId('videos', video.id, serverId)
+        videoCount++
+      } catch (e) {
+        logMsg(`Video "${video.title}" failed: ${e.message}`)
+      }
+      updateProgress(4, 'videos', videoCount, sortedVideos.length)
+    }
+    logMsg(`Videos: ${videoCount} of ${sortedVideos.length} uploaded`)
+
+    logMsg('Upload complete! Pulling back from server to confirm IDs...')
+    await window.db.syncQueue.clearSyncMeta()
+  } catch (err) {
+    logMsg(`Upload error: ${err.message}`)
+    syncProgress.error = err.message
+    console.error('pushAllLocalToServer failed:', err)
+    syncProgress.active = false
+    syncProgress.title = 'Syncing Data...'
+    return
+  }
+
+  // Pull server state back so local IDs are authoritative
+  syncProgress.title = 'Syncing Data...'
+  await pullFromServer()
+}
+
 export async function fullSync() {
-  await pushPendingChanges()
+  if (await isApiReachable()) {
+    await pushPendingChanges()
+  }
   await pullFromServer()
 }

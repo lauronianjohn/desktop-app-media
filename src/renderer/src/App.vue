@@ -1,19 +1,28 @@
 <script setup>
-import { ref, computed, watchEffect, onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, watch, watchEffect, onMounted, onUnmounted } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from './stores/auth.js'
 import { useSettingsStore } from './stores/settings.js'
 import { stopSyncOrchestrator, startSyncOrchestrator } from './services/syncOrchestrator.js'
 import Toast from './components/Toast.vue'
 
 const router = useRouter()
+const route = useRoute()
 const auth = useAuthStore()
 const settings = useSettingsStore()
 const appReady = ref(false)
+const bgDataUrl = ref('')
+
+async function loadBgImage(path) {
+  bgDataUrl.value = path ? (await window.api.readFileAsDataUrl(path) || '') : ''
+}
+
+watch(() => settings.backgroundImage, loadBgImage)
 
 onMounted(async () => {
   await auth.init()
   await settings.load()
+  await loadBgImage(settings.backgroundImage)
   appReady.value = true
 
   // Start the sync orchestrator to enable background sync
@@ -35,9 +44,17 @@ watchEffect(() => {
   document.documentElement.classList.toggle('dark', settings.darkMode)
 })
 
-// Reactive background for the fixed full-screen layer behind all pages
-// globalBgColor overrides everything; backgroundColor is welcome-page accent
+// Reactive background — photo shown on Welcome and SyncScreen, color applies everywhere
 const bgStyle = computed(() => {
+  const onWelcome = route.name === 'Welcome' || route.name === 'SyncScreen'
+  if (onWelcome && bgDataUrl.value) {
+    return {
+      backgroundImage: `url('${bgDataUrl.value}')`,
+      backgroundSize: 'cover',
+      backgroundPosition: 'center',
+      backgroundRepeat: 'no-repeat'
+    }
+  }
   if (settings.globalBgColor) return { backgroundColor: settings.globalBgColor }
   return settings.darkMode ? { backgroundColor: '#0f0f13' } : { backgroundColor: '#FFFFFF' }
 })

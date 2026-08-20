@@ -33,6 +33,7 @@ const form = reactive({
   location: '',
   topic: '',
   description: '',
+  synopsis: '',
   video_path: null,           // S3 URL — set after sync
   local_video_path: null,     // local file copy — set immediately when picked
   duration: null,
@@ -269,7 +270,54 @@ async function pickPictureFolder() {
 }
 
 const loadingVideo = ref(false)
-const loadingThumbnail = ref(false)
+const addingCovers = ref(false)
+const coverImages = ref([]) // [{ localPath: string }]
+
+function toFileUrl(p) {
+  if (!p) return ''
+  if (p.startsWith('http') || p.startsWith('file://')) return p
+  const normalized = p.replace(/\\/g, '/')
+  const encoded = normalized.split('/').map(seg =>
+    /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg)
+  ).join('/')
+  return 'file:///' + encoded
+}
+
+async function addCovers() {
+  const baseDir = settings.coverDirectory || settings.imageDirectory
+  if (!baseDir) {
+    toast.add('Please set a Cover or Image Directory in Settings first.', 'error')
+    return
+  }
+  const destDir = baseDir + '\\Cover Photo'
+  addingCovers.value = true
+  try {
+    const filePaths = await window.api.selectFiles([
+      { name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp'] }
+    ])
+    if (!filePaths?.length) return
+    for (const filePath of filePaths) {
+      try {
+        const copied = await window.api.copyFileToDir(filePath, destDir)
+        coverImages.value.push({ localPath: copied })
+        copiedFiles.value.push(copied)
+      } catch {
+        coverImages.value.push({ localPath: filePath })
+      }
+    }
+  } finally {
+    addingCovers.value = false
+  }
+}
+
+function removeCover(index) {
+  const img = coverImages.value[index]
+  if (img && copiedFiles.value.includes(img.localPath)) {
+    copiedFiles.value = copiedFiles.value.filter(f => f !== img.localPath)
+    window.api.deleteFile(img.localPath)
+  }
+  coverImages.value.splice(index, 1)
+}
 
 /**
  * Parse a video filename to extract metadata.
@@ -277,50 +325,6 @@ const loadingThumbnail = ref(false)
  *   "Performer1 & Performer2, Series Title #N, Scene X.ext"
  * Returns: { title, scene_number, performerNames }
  */
-function parseFilename(filePath) {
-  const base = filePath.replace(/\\/g, '/').split('/').pop().replace(/\.[^.]+$/, '')
-  const result = { title: '', scene_number: '', performerNames: [] }
-
-  // Extract scene number: "Scene 5", "Sc 5", "SC5" etc.
-  const sceneMatch = base.match(/[,\s]+[Ss]c(?:ene)?[\s.#]*(\d+)\s*$/i) || base.match(/\b[Ss]cene\s+(\d+)\b/i)
-  if (sceneMatch) result.scene_number = sceneMatch[1]
-
-  // Remove the scene part from the string for title parsing
-  const withoutScene = base.replace(/[,\s]+[Ss]c(?:ene)?[\s.#]*\d+\s*$/i, '').trim()
-
-  // Split by comma
-  const parts = withoutScene.split(',').map(p => p.trim()).filter(Boolean)
-
-  if (parts.length >= 2) {
-    // First segment: performer names (split by &)
-    result.performerNames = parts[0].split('&').map(p => p.trim()).filter(Boolean)
-    // Remaining segments: title
-    result.title = parts.slice(1).join(', ').trim()
-  } else {
-    // No comma — whole thing is the title
-    result.title = withoutScene
-  }
-
-  return result
-}
-
-async function applyFilenameMetadata(filePath) {
-  const parsed = parseFilename(filePath)
-  if (!form.title && parsed.title) form.title = parsed.title
-  if (!form.scene_number && parsed.scene_number) {
-    form.scene_number = parsed.scene_number
-    if (form.video_type === 'full') form.video_type = 'scene'
-  }
-  // Auto-match performers by name from the local DB
-  if (parsed.performerNames.length) {
-    for (const name of parsed.performerNames) {
-      if (selectedActresses.value.find(s => s.name.toLowerCase() === name.toLowerCase())) continue
-      const matches = await window.db.performers.getAll({ search: name, limit: 5 })
-      const exact = matches.find(p => p.name.toLowerCase() === name.toLowerCase())
-      if (exact) addActress(exact)
-    }
-  }
-}
 
 // File pickers — copy to configured directory (auto-created if needed).
 async function pickVideoFile() {
@@ -330,7 +334,7 @@ async function pickVideoFile() {
   }
   const destDir = settings.videoDirectory + '\\Video Media'
   const filePath = await window.api.selectFile([
-    { name: 'Videos', extensions: ['mp4', 'mkv', 'avi', 'mov', 'wmv', 'webm', 'm4v'] }
+    { name: 'Videos', extensions: ['mp4', 'mkv', 'avi', 'mov', 'wmv', 'webm', 'm4v', 'flv', 'mpg', 'mpeg'] }
   ])
   if (!filePath) return
   loadingVideo.value = true
@@ -350,40 +354,127 @@ async function pickVideoFile() {
   }
   const secs = await window.api.getVideoDuration(form.local_video_path)
   if (secs) form.duration = Math.round(secs)
-  await applyFilenameMetadata(filePath)
+
+  // Parse "Title, Scene N.ext" pattern from filename
+  const basename = (form.local_video_path || '').replace(/\\/g, '/').split('/').pop() || ''
+  const nameNoExt = basename.replace(/\.[^.]+$/, '').trim()
+  const parts = nameNoExt.split(',').map(p => p.trim()).filter(Boolean)
+  const lastPart = parts[parts.length - 1] || ''
+  const sceneNumMatch = lastPart.match(/^Scene\s+(\d+)$/i)
+
+  if (sceneNumMatch && parts.length >= 3) {
+    // "Performers, Title, Scene N.ext"
+    form.title        = parts[parts.length - 2]
+    form.scene_number = sceneNumMatch[1]
+    form.video_type   = 'scene'
+  } else if (parts.length >= 3) {
+    // "Performers, Title, Studio.ext"
+    form.title = parts[1]
+  } else {
+    // Plain filename
+    form.title = nameNoExt
+  }
 }
 
-async function pickThumbnail() {
-  const baseDir = settings.coverDirectory || settings.imageDirectory
-  if (!baseDir) {
-    toast.add('Please set a Cover or Image Directory in Settings first.', 'error')
-    return
-  }
-  const destDir = baseDir + '\\Cover Photo'
-  const filePath = await window.api.selectFile([
-    { name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp'] }
-  ])
-  if (!filePath) return
-  loadingThumbnail.value = true
-  try {
-    const copied = await window.api.copyFileToDir(filePath, destDir)
-    // If user picked a different thumbnail, remove the old copied one from tracking
-    if (form.local_thumbnail_path && copiedFiles.value.includes(form.local_thumbnail_path)) {
-      copiedFiles.value = copiedFiles.value.filter(f => f !== form.local_thumbnail_path)
-      await window.api.deleteFile(form.local_thumbnail_path)
-    }
-    form.local_thumbnail_path = copied
-    copiedFiles.value.push(copied)
-  } catch {
-    form.local_thumbnail_path = filePath
-  } finally {
-    loadingThumbnail.value = false
-  }
-}
 
 const saving = ref(false)
 
-async function handleSave() {
+// ── IAFD auto-fill ────────────────────────────────────────────────────────────
+const scrapeMode = ref('url')          // 'url' | 'title'
+const scrapeUrl = ref('')
+const scraping = ref(false)
+const scrapeError = ref(null)
+const scrapedSourceUrl = ref('')
+const scrapeTitleQuery = ref('')
+const scrapeTitleResults = ref([])
+const scrapeTitleLoading = ref(false)
+
+async function fillFromUrl(url) {
+  scraping.value = true
+  scrapeError.value = null
+  try {
+    const res = await window.electron.ipcRenderer.invoke('performer:scrape-title', url)
+    if (!res.success) throw new Error(res.error || 'Scrape failed')
+    const meta = res.meta || {}
+    const names = res.names || []
+
+    if (meta.title)             form.alternative_title = meta.title
+    if (meta.alternative_title) form.alternative_title = meta.alternative_title
+    if (meta.director)          form.director          = meta.director
+    if (meta.country_of_origin) form.country_of_origin = meta.country_of_origin
+    if (meta.distributor)       form.distributor       = meta.distributor
+    if (meta.synopsis)          form.synopsis          = meta.synopsis
+    if (meta.duration)          form.duration          = meta.duration
+    if (meta.topic)             form.topic             = meta.topic
+    if (meta.release_year)      form.year_of_production = String(meta.release_year)
+    else if (meta.published_at) form.year_of_production = meta.published_at.slice(0, 4)
+    form.iafd_link = url
+
+    if (meta.studio) studioNameModel.value = meta.studio
+
+    for (const name of names) {
+      const results = await window.db.performers.getAll({ search: name, limit: 10 })
+      const match = results.find(p => p.name.toLowerCase() === name.toLowerCase())
+      if (match) {
+        if (!selectedActresses.value.find(s => s.id === match.id)) {
+          selectedActresses.value.push(match)
+        }
+      } else {
+        const slug = name.toLowerCase().trim().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')
+        const created = await window.db.performers.create({ name: name.trim(), slug, is_active: true })
+        if (created) {
+          selectedActresses.value.push(created)
+          toast.add(`Created new performer: ${name}`, 'info')
+        }
+      }
+    }
+
+    toast.add('Form filled from IAFD!', 'success')
+    scrapedSourceUrl.value = url
+    scrapeTitleResults.value = []
+    scrapeTitleQuery.value = ''
+  } catch (e) {
+    scrapeError.value = e.message
+  } finally {
+    scraping.value = false
+  }
+}
+
+async function scrapeAndFill() {
+  const url = scrapeUrl.value.trim()
+  if (url) await fillFromUrl(url)
+}
+
+async function searchTitleAndFill() {
+  const q = scrapeTitleQuery.value.trim()
+  if (!q) return
+  scrapeTitleLoading.value = true
+  scrapeError.value = null
+  try {
+    const res = await window.electron.ipcRenderer.invoke('media:search-titles', q)
+    if (!res.success) throw new Error(res.error)
+    scrapeTitleResults.value = res.results || []
+    if (!scrapeTitleResults.value.length) scrapeError.value = `No results found for "${q}"`
+  } catch (e) {
+    scrapeError.value = e.message
+  } finally {
+    scrapeTitleLoading.value = false
+  }
+}
+
+async function pickTitleResult(item) {
+  scrapeUrl.value = item.url
+  scrapeMode.value = 'url'
+  scrapeTitleResults.value = []
+  scrapeTitleQuery.value = ''
+  await fillFromUrl(item.url)
+}
+
+async function handleSaveAndGenerateScene() {
+  await handleSave({ goToSceneCutter: true })
+}
+
+async function handleSave({ goToSceneCutter = false } = {}) {
   if (!form.title.trim()) {
     toast.add('Title is required.', 'error')
     return
@@ -411,13 +502,14 @@ async function handleSave() {
       iafd_link: form.iafd_link || null,
       slug: form.title.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, ''),
       description: form.description || null,
+      synopsis: form.synopsis || null,
       video_path: form.video_path || null,           // S3 URL (null until synced)
       local_video_path: form.video_type === 'picture'
         ? (pictureFolder.value ? JSON.stringify([pictureFolder.value]) : null)
         : (form.local_video_path || null),
       duration: form.duration || null,
-      thumbnail_path: form.thumbnail_path || null,   // S3 URL (null until synced)
-      local_thumbnail_path: form.local_thumbnail_path || null,
+      thumbnail_path: null,
+      local_thumbnail_path: coverImages.value[0]?.localPath || null,
       published_at: form.year_of_production ? `${form.year_of_production}-01-01` : null,
       is_published: 1,
       video_type: form.video_type,
@@ -443,7 +535,19 @@ async function handleSave() {
     // 1. SQLite first
     const created = await window.db.videos.create(videoData)
 
-    // 2. Link selected scenes to this full video
+    // 2. Save all cover images to video_images table
+    if (created.id && coverImages.value.length) {
+      try {
+        await window.db.videoImages.setByVideoId(
+          created.id,
+          coverImages.value.map((img, i) => ({ path: img.localPath, is_primary: i === 0 ? 1 : 0 }))
+        )
+      } catch (e) {
+        console.warn('Failed to save cover images:', e)
+      }
+    }
+
+    // 3. Link selected scenes to this full video
     if (form.video_type === 'full' && linkedScenes.value.length && created.id) {
       for (const scene of linkedScenes.value) {
         await window.db.videos.update(scene.id, { parent_video_id: created.id })
@@ -515,7 +619,11 @@ async function handleSave() {
 
     copiedFiles.value = [] // saved — don't delete on unmount
     toast.add('Media saved successfully!', 'success')
-    router.push({ name: 'Media' })
+    if (goToSceneCutter && created?.id) {
+      router.push({ name: 'SceneCutter', params: { id: created.id } })
+    } else {
+      router.push({ name: 'Media' })
+    }
   } catch (e) {
     toast.add('Failed to save. Please try again.', 'error')
   } finally {
@@ -581,6 +689,109 @@ async function handleCancel() {
       <div class="flex flex-1 overflow-hidden px-4 pb-4 pt-4 gap-4">
         <!-- Left Column -->
         <div class="flex-1 flex flex-col gap-4 overflow-y-auto pr-2">
+
+          <!-- IAFD Auto-fill -->
+          <section class="bg-[#EEF2FF] rounded-2xl p-5 border border-[#C7D2FE]">
+            <div class="flex items-center gap-2 mb-3">
+              <svg class="w-4 h-4 text-[#0B3D91]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+              </svg>
+              <span class="text-sm font-bold text-[#0B3D91]">Auto-fill from IAFD</span>
+              <!-- Mode toggle -->
+              <div class="flex gap-1 ml-auto">
+                <button
+                  class="px-3 py-1 text-xs font-semibold rounded-lg transition"
+                  :class="scrapeMode === 'title' ? 'bg-[#0B3D91] text-white' : 'bg-white border border-gray-200 text-gray-500 hover:border-[#0B3D91]'"
+                  @click="scrapeMode = 'title'; scrapeError = null; scrapeTitleResults = []"
+                >Search by Title</button>
+                <button
+                  class="px-3 py-1 text-xs font-semibold rounded-lg transition"
+                  :class="scrapeMode === 'url' ? 'bg-[#0B3D91] text-white' : 'bg-white border border-gray-200 text-gray-500 hover:border-[#0B3D91]'"
+                  @click="scrapeMode = 'url'; scrapeError = null; scrapeTitleResults = []"
+                >Paste URL</button>
+              </div>
+            </div>
+
+            <!-- Title search mode -->
+            <div v-if="scrapeMode === 'title'">
+              <div class="flex gap-2">
+                <input
+                  v-model="scrapeTitleQuery"
+                  type="text"
+                  placeholder="e.g. Reign of Tera 3"
+                  class="flex-1 px-4 py-2 rounded-lg bg-white border border-[#C7D2FE] text-sm text-[#111111] placeholder-gray-400 outline-none focus:border-[#0B3D91] transition"
+                  @keydown.enter="searchTitleAndFill"
+                />
+                <button
+                  class="px-5 py-2 bg-[#0B3D91] hover:bg-[#0a3580] text-white text-sm font-semibold rounded-lg transition disabled:opacity-50 flex items-center gap-2 shrink-0"
+                  :disabled="scrapeTitleLoading || scraping || !scrapeTitleQuery.trim()"
+                  @click="searchTitleAndFill"
+                >
+                  <svg v-if="scrapeTitleLoading" class="w-4 h-4 animate-spin" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 12a8 8 0 018-8"/></svg>
+                  {{ scrapeTitleLoading ? 'Searching…' : 'Search' }}
+                </button>
+              </div>
+              <!-- Results -->
+              <div v-if="scrapeTitleResults.length" class="mt-2 bg-white border border-gray-200 rounded-xl overflow-hidden">
+                <div class="divide-y divide-gray-100 max-h-56 overflow-y-auto">
+                  <button
+                    v-for="item in scrapeTitleResults"
+                    :key="item.url"
+                    class="w-full flex items-center gap-3 px-4 py-2.5 hover:bg-[#F0F4FF] transition text-left"
+                    :disabled="scraping"
+                    @click="pickTitleResult(item)"
+                  >
+                    <div class="flex-1 min-w-0">
+                      <p class="text-sm font-semibold text-[#111111] truncate">{{ item.title }}</p>
+                      <p class="text-xs text-gray-400 truncate">
+                        <span v-if="item.year">{{ item.year }}</span>
+                        <span v-if="item.year && item.studio"> · </span>
+                        <span v-if="item.studio">{{ item.studio }}</span>
+                        <span v-if="item.aka" class="italic ml-1">· {{ item.aka }}</span>
+                      </p>
+                    </div>
+                    <svg v-if="scraping" class="w-3.5 h-3.5 text-gray-400 animate-spin shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 12a8 8 0 018-8"/></svg>
+                    <svg v-else class="w-3.5 h-3.5 text-gray-300 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- URL mode -->
+            <div v-else class="flex gap-2">
+              <input
+                v-model="scrapeUrl"
+                type="text"
+                placeholder="https://www.iafd.com/title.rme/id=..."
+                class="flex-1 px-4 py-2 rounded-lg bg-white border border-[#C7D2FE] text-sm text-[#111111] placeholder-gray-400 outline-none focus:border-[#0B3D91] transition"
+                @keydown.enter="scrapeAndFill"
+              />
+              <button
+                class="px-5 py-2 bg-[#0B3D91] hover:bg-[#0a3580] text-white text-sm font-semibold rounded-lg transition disabled:opacity-50 flex items-center gap-2 shrink-0"
+                :disabled="scraping || !scrapeUrl.trim()"
+                @click="scrapeAndFill"
+              >
+                <svg v-if="scraping" class="w-4 h-4 animate-spin" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 12a8 8 0 018-8"/></svg>
+                {{ scraping ? 'Filling…' : 'Scrape & Fill' }}
+              </button>
+            </div>
+
+            <p v-if="scrapeError" class="mt-2 text-xs text-red-500">{{ scrapeError }}</p>
+          </section>
+
+          <!-- Scraped Source Link -->
+          <section v-if="scrapedSourceUrl" class="bg-white rounded-2xl px-6 py-4 border border-gray-200 flex items-center gap-3">
+            <svg class="w-4 h-4 text-gray-400 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
+            </svg>
+            <span class="text-sm text-gray-500 font-medium">IAFD Source:</span>
+            <a
+              :href="scrapedSourceUrl"
+              target="_blank"
+              class="text-sm text-[#0B3D91] hover:underline truncate flex-1"
+              :title="scrapedSourceUrl"
+            >{{ scrapedSourceUrl }}</a>
+          </section>
 
           <!-- Video Details -->
           <section class="bg-white rounded-2xl p-6 border border-gray-200">
@@ -660,18 +871,18 @@ async function handleCancel() {
                   >Full Video</button>
                   <button
                     class="px-5 py-1.5 rounded-full text-sm font-semibold transition border"
-                    :class="form.video_type === 'scene'
-                      ? 'bg-violet-600 border-violet-500 text-white'
-                      : 'bg-transparent border-gray-200 text-gray-500 hover:border-violet-500'"
-                    @click="form.video_type = 'scene'"
-                  >Scene</button>
-                  <button
-                    class="px-5 py-1.5 rounded-full text-sm font-semibold transition border"
                     :class="form.video_type === 'picture'
                       ? 'bg-pink-600 border-pink-500 text-white'
                       : 'bg-transparent border-gray-200 text-gray-500 hover:border-pink-500'"
                     @click="form.video_type = 'picture'; form.parent_video_id = null; form.scene_number = ''; selectedParentVideo = null"
                   >Picture Set</button>
+                  <button
+                    class="px-5 py-1.5 rounded-full text-sm font-semibold transition border"
+                    :class="form.video_type === 'scene'
+                      ? 'bg-violet-600 border-violet-500 text-white'
+                      : 'bg-transparent border-gray-200 text-gray-500 hover:border-violet-500'"
+                    @click="form.video_type = 'scene'"
+                  >Scene</button>
                 </div>
               </div>
 
@@ -731,7 +942,8 @@ async function handleCancel() {
               </div>
               <div class="flex items-center gap-4">
                 <label class="w-36 text-sm text-[#1a3a6e] shrink-0">Year of Production</label>
-                <div class="flex-1"><AutocompleteInput v-model="form.year_of_production" :options="YEAR_OPTIONS" placeholder="e.g. 2024" /></div>
+                <input v-model="form.year_of_production" type="number" min="1900" max="2099" placeholder="e.g. 2024"
+                  class="flex-1 px-4 py-2 rounded-lg bg-[#F0F4FF] border border-gray-200 text-sm text-[#111111] placeholder-gray-400 outline-none focus:border-[#0B3D91] transition" />
               </div>
               <div class="flex items-center gap-4">
                 <label class="w-36 text-sm text-[#1a3a6e] shrink-0">Director</label>
@@ -750,7 +962,7 @@ async function handleCancel() {
               </div>
               <div class="flex items-center gap-4">
                 <label class="w-36 text-sm text-[#1a3a6e] shrink-0">Distributor</label>
-                <div class="flex-1"><AutocompleteInput v-model="form.distributor" :options="autocompleteOptions.distributor"/></div>
+                <div class="flex-1"><AutocompleteInput v-model="form.distributor" :options="autocompleteOptions.distributor" /></div>
               </div>
               <div class="flex items-center gap-4">
                 <label class="w-36 text-sm text-[#1a3a6e] shrink-0">Topic</label>
@@ -759,6 +971,11 @@ async function handleCancel() {
               <div class="flex items-start gap-4">
                 <label class="w-36 text-sm text-[#1a3a6e] shrink-0 pt-2">Description</label>
                 <textarea v-model="form.description" rows="3" placeholder="Video description"
+                  class="flex-1 px-4 py-2 rounded-lg bg-[#F0F4FF] border border-gray-200 text-sm text-[#111111] placeholder-gray-400 outline-none focus:border-[#0B3D91] transition resize-none" />
+              </div>
+              <div class="flex items-start gap-4">
+                <label class="w-36 text-sm text-[#1a3a6e] shrink-0 pt-2">Synopsis</label>
+                <textarea v-model="form.synopsis" rows="4" placeholder="Plot synopsis or scene summary"
                   class="flex-1 px-4 py-2 rounded-lg bg-[#F0F4FF] border border-gray-200 text-sm text-[#111111] placeholder-gray-400 outline-none focus:border-[#0B3D91] transition resize-none" />
               </div>
             </div>
@@ -813,19 +1030,35 @@ async function handleCancel() {
                 </div>
               </div>
 
-              <div class="flex items-center gap-4">
-                <label class="w-36 text-sm text-[#1a3a6e] shrink-0">Local Cover Path</label>
-                <div class="flex-1 flex gap-2">
-                  <input :value="form.local_thumbnail_path || ''" readonly placeholder="Select local cover image..."
-                    class="flex-1 px-4 py-2 rounded-lg bg-[#F0F4FF] border border-gray-200 text-sm text-[#111111] placeholder-gray-400 outline-none truncate" />
+              <div class="flex items-start gap-4">
+                <label class="w-36 text-sm text-[#1a3a6e] shrink-0 pt-2">Cover Images</label>
+                <div class="flex-1">
+                  <div v-if="coverImages.length" class="flex flex-wrap gap-2 mb-3">
+                    <div v-for="(img, i) in coverImages" :key="i" class="relative group shrink-0">
+                      <div
+                        class="w-20 h-28 rounded-lg overflow-hidden bg-gray-100 border-2 transition"
+                        :class="i === 0 ? 'border-[#0B3D91]' : 'border-gray-200'"
+                      >
+                        <img :src="toFileUrl(img.localPath)" class="w-full h-full object-cover" />
+                      </div>
+                      <span v-if="i === 0" class="absolute top-1 left-1 text-[9px] font-bold bg-[#0B3D91] text-white px-1 py-0.5 rounded leading-none">PRIMARY</span>
+                      <button
+                        class="absolute top-1 right-1 w-5 h-5 bg-red-500 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition"
+                        @click="removeCover(i)"
+                      >
+                        <svg class="w-3 h-3 text-white" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12"/></svg>
+                      </button>
+                    </div>
+                  </div>
                   <button
-                    class="px-4 py-2 bg-[#0F7B0F] hover:bg-[#0a6a0a] text-white text-sm font-semibold rounded-lg transition shrink-0 flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
-                    :disabled="loadingThumbnail"
-                    @click="pickThumbnail"
+                    class="px-4 py-2 bg-[#0F7B0F] hover:bg-[#0a6a0a] text-white text-sm font-semibold rounded-lg transition flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
+                    :disabled="addingCovers"
+                    @click="addCovers"
                   >
-                    <svg v-if="loadingThumbnail" class="w-4 h-4 animate-spin" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 12a8 8 0 018-8"/></svg>
-                    {{ loadingThumbnail ? 'Copying...' : 'Select File...' }}
+                    <svg v-if="addingCovers" class="w-4 h-4 animate-spin" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 12a8 8 0 018-8"/></svg>
+                    {{ addingCovers ? 'Copying...' : coverImages.length ? '+ Add More Covers' : 'Select Cover Images...' }}
                   </button>
+                  <p v-if="coverImages.length > 1" class="text-xs text-gray-400 mt-1.5">First image is the primary cover shown in the library. Drag to reorder (coming soon).</p>
                 </div>
               </div>
             </div>
@@ -848,7 +1081,7 @@ async function handleCancel() {
             <div class="space-y-4">
               <div class="flex items-center gap-4">
                 <label class="w-36 text-sm text-[#1a3a6e] shrink-0">Location</label>
-                <div class="flex-1"><AutocompleteInput v-model="form.location" :options="autocompleteOptions.location"/></div>
+                <input v-model="form.location" type="text" placeholder="Enter location..." class="flex-1 px-3 py-2 rounded-lg border border-gray-300 text-sm text-[#111111] focus:outline-none focus:border-[#0B3D91] transition" />
               </div>
               <div class="flex items-center gap-4">
                 <label class="w-36 text-sm text-[#1a3a6e] shrink-0">Ethnicity</label>
@@ -979,6 +1212,18 @@ async function handleCancel() {
             @click="handleSave"
           >
             {{ saving ? 'Saving...' : 'Save Media' }}
+          </button>
+          <button
+            v-if="form.video_type === 'full'"
+            class="w-full mt-3 py-3 bg-violet-700 hover:bg-violet-600 disabled:opacity-50 text-white font-semibold rounded-xl transition flex items-center justify-center gap-2"
+            :disabled="saving"
+            @click="handleSaveAndGenerateScene"
+          >
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 6l4.5 4.5M6 18l4.5-4.5m3-3l4.5-4.5M13.5 13.5L18 18" />
+              <circle cx="5.5" cy="18.5" r="2" /><circle cx="18.5" cy="5.5" r="2" />
+            </svg>
+            {{ saving ? 'Saving...' : 'Save & Generate Scene' }}
           </button>
         </aside>
       </div>

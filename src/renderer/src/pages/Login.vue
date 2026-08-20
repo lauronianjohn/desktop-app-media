@@ -71,7 +71,7 @@ const handleLogin = async () => {
     <!-- Header -->
     <div class="text-center mb-16">
       <h1 class="text-white text-6xl font-bold italic font-serif tracking-wide">
-        Adult Entertainment Library
+        Media Library
       </h1>
       <p v-if="settings.userName" class="text-white text-2xl font-light mt-4 tracking-wide">
         Welcome back, <span class="font-semibold text-indigo-300">{{ settings.userName }}</span>

@@ -81,6 +81,19 @@ export const actressOptions = {
     'Various',
     'Various Wigs'
   ],
+  breastSize: [
+    'Small','Medium','Large','Extra Large',
+    'Small (Natural)','Medium (Natural)','Large (Natural)','Extra Large (Natural)',
+    'Small (Enhanced)','Medium (Enhanced)','Large (Enhanced)','Extra Large (Enhanced)',
+    '28A','28B','28C','28D','28DD',
+    '30A','30B','30C','30D','30DD','30DDD',
+    '32A','32B','32C','32D','32DD','32DDD','32G',
+    '34A','34B','34C','34D','34DD','34DDD','34G','34H',
+    '36A','36B','36C','36D','36DD','36DDD','36G','36H',
+    '38A','38B','38C','38D','38DD','38DDD',
+    '40B','40C','40D','40DD',
+    '42C','42D','42DD'
+  ],
   piercings: ['Cheek', 'Ears', 'Eyebrow', 'Genital', 'Lip', 'Navel', 'Nipples', 'Nose', 'Tongue', 'None', 'Unknown'],
   tattoos: [
     'Has Tattoos',

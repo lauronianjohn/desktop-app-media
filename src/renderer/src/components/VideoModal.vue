@@ -1,13 +1,13 @@
 <script setup>
 import { ref, computed, watch, nextTick, reactive } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { useMediaPath } from '../composables/useMediaPath.js'
 import { isOnline, pushAfterWrite } from '../services/syncOrchestrator.js'
+import { uploadLocalFile } from '../services/syncService.js'
 import { useSettingsStore } from '../stores/settings.js'
 import { useFavoritesStore } from '../stores/favorites.js'
 import { useToastStore } from '../stores/toast.js'
 import { videoApi } from '../services/videoApi.js'
-import { uploadLocalFile } from '../services/syncService.js'
 import { useAuthStore } from '../stores/auth.js'
 import { useMediaStore } from '../stores/media.js'
 import { useSceneDetector } from '../composables/useSceneDetector.js'
@@ -40,12 +40,49 @@ const props = defineProps({
   video: { type: Object, default: null }
 })
 
-const emit = defineEmits(['close', 'toggleFavorite', 'update'])
+const emit = defineEmits(['close', 'toggleFavorite', 'update', 'play', 'delete', 'edit', 'scenecutter'])
 
 const router = useRouter()
+const route = useRoute()
+
+function goToSceneCutter() {
+  emit('scenecutter', currentVideo.value.id)
+  emit('close')
+}
+
 const activeTab = ref('related')
 const relatedVideos = ref([])
 const performers = ref([])
+const perfSortBy = ref('name')
+const perfSortDir = ref('asc')
+
+function setPerfSort(key) {
+  if (perfSortBy.value === key) {
+    perfSortDir.value = perfSortDir.value === 'asc' ? 'desc' : 'asc'
+  } else {
+    perfSortBy.value = key
+    perfSortDir.value = key === 'created_at' ? 'desc' : 'asc'
+  }
+}
+
+const sortedPerformers = computed(() => {
+  const list = [...performers.value]
+  const dir = perfSortDir.value === 'asc' ? 1 : -1
+  return list.sort((a, b) => {
+    if (perfSortBy.value === 'name') return dir * a.name.localeCompare(b.name)
+    if (perfSortBy.value === 'fav') {
+      const af = favoritesStore.favoritePerformers.some(f => f.id === a.id || f.performer_id === a.id) ? 1 : 0
+      const bf = favoritesStore.favoritePerformers.some(f => f.id === b.id || f.performer_id === b.id) ? 1 : 0
+      return dir * (bf - af)
+    }
+    if (perfSortBy.value === 'scenes') return dir * ((a.scenes_count || 0) - (b.scenes_count || 0))
+    if (perfSortBy.value === 'movies') return dir * ((a.movies_count || 0) - (b.movies_count || 0))
+    if (perfSortBy.value === 'pictures') return dir * ((a.pictures_count || 0) - (b.pictures_count || 0))
+    if (perfSortBy.value === 'created_at') return dir * ((a.created_at || '').localeCompare(b.created_at || ''))
+    return 0
+  })
+})
+
 const currentVideo = ref(null)
 const scenes = ref([])
 const sceneThumbnails = reactive({})
@@ -68,10 +105,49 @@ async function loadOsThumbnail(v) {
 const selectedPerformer = ref(null)
 const selectedPerformerTab = ref('bio')
 const selectedPerformerVideos = ref([])
+const selectedPerformerMediaTab = ref('full')
+
+const spFullCount    = computed(() => selectedPerformerVideos.value.filter(v => v.video_type === 'full').length)
+const spSceneCount   = computed(() => selectedPerformerVideos.value.filter(v => v.video_type === 'scene').length)
+const spPictureCount = computed(() => selectedPerformerVideos.value.filter(v => v.video_type === 'picture').length)
+const spFilteredVideos = computed(() => selectedPerformerVideos.value.filter(v => v.video_type === selectedPerformerMediaTab.value))
+
+const spSortBy = ref('title')
+const spSortDir = ref('asc')
+
+function setSpSort(col) {
+  if (spSortBy.value === col) {
+    spSortDir.value = spSortDir.value === 'asc' ? 'desc' : 'asc'
+  } else {
+    spSortBy.value = col
+    spSortDir.value = col === 'title' ? 'asc' : 'desc'
+  }
+}
+
+watch(selectedPerformerMediaTab, () => { spSortBy.value = 'title'; spSortDir.value = 'asc' })
+
+const spSortedVideos = computed(() => {
+  const arr = [...spFilteredVideos.value]
+  const dir = spSortDir.value === 'asc' ? 1 : -1
+  return arr.sort((a, b) => {
+    let va, vb
+    if (spSortBy.value === 'title') { va = (a.title || '').toLowerCase(); vb = (b.title || '').toLowerCase() }
+    else if (spSortBy.value === 'distributor') { va = (a.distributor || '').toLowerCase(); vb = (b.distributor || '').toLowerCase() }
+    else if (spSortBy.value === 'scene_number') { va = a.scene_number ?? -1; vb = b.scene_number ?? -1 }
+    else if (spSortBy.value === 'year') { va = a.year_of_production || (a.created_at ? new Date(a.created_at).getFullYear() : 0); vb = b.year_of_production || (b.created_at ? new Date(b.created_at).getFullYear() : 0) }
+    else { va = a.created_at || ''; vb = b.created_at || '' }
+    if (va < vb) return -dir
+    if (va > vb) return dir
+    return 0
+  })
+})
 
 async function openPerformerPopup(p) {
   selectedPerformerTab.value = 'bio'
+  selectedPerformerMediaTab.value = 'full'
   selectedPerformerVideos.value = []
+  spSortBy.value = 'title'
+  spSortDir.value = 'asc'
   try {
     const detail = await window.db.performers.getById(p.id)
     selectedPerformer.value = detail || p
@@ -354,6 +430,11 @@ async function findCoverInLibrary() {
       currentVideo.value = { ...currentVideo.value, ...updates }
       thumbnailError.value = false
       osThumbnail.value = null
+      // Add found cover to video_images if not already tracked
+      try {
+        await window.db.videoImages.create({ video_id: currentVideo.value.id, path: found, is_primary: videoCovers.value.length === 0 ? 1 : 0 })
+        await loadCovers(currentVideo.value.id)
+      } catch {}
       emit('update', currentVideo.value)
       toast.add('Cover saved.', 'success')
       // Sync to server
@@ -475,7 +556,8 @@ async function loadForVideo(v) {
   } catch {}
 
   try {
-    performers.value = await window.db.performers.getByVideoId(v.id)
+    performers.value = (await window.db.performers.getByVideoId(v.id))
+      .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
   } catch {}
 
   if (v.video_type === 'full') {
@@ -497,6 +579,25 @@ function defaultTab(video) {
   return 'related'
 }
 
+// Multiple cover images
+const videoCovers = ref([])
+const activeCoverIndex = ref(0)
+
+const activeCoverPath = computed(() => {
+  if (videoCovers.value.length) return videoCovers.value[activeCoverIndex.value]?.path || null
+  return currentVideo.value?.local_thumbnail_path || currentVideo.value?.thumbnail_path || null
+})
+
+async function loadCovers(videoId) {
+  if (!videoId) { videoCovers.value = []; return }
+  try {
+    videoCovers.value = await window.db.videoImages.getByVideoId(videoId)
+  } catch {
+    videoCovers.value = []
+  }
+  activeCoverIndex.value = 0
+}
+
 // When the prop changes (opening modal on a new video), reset to that video
 watch(() => props.video, async (v) => {
   activeTab.value = defaultTab(v)
@@ -505,8 +606,8 @@ watch(() => props.video, async (v) => {
   showScenePanel.value = false
   detectedScenes.value = []
   cutResults.value = []
-  await Promise.all([loadForVideo(v), checkFile(v), loadPictureImages(v)])
-  if (!(v?.local_thumbnail_path || v?.thumbnail_path)) loadOsThumbnail(v)
+  await Promise.all([loadForVideo(v), checkFile(v), loadPictureImages(v), loadCovers(v?.id)])
+  if (!activeCoverPath.value) loadOsThumbnail(v)
 }, { immediate: true })
 
 // Clicking a related video: show its details in the modal, don't navigate
@@ -520,26 +621,60 @@ async function selectVideo(v) {
   } catch {
     currentVideo.value = v
   }
-  await Promise.all([loadForVideo(currentVideo.value), checkFile(currentVideo.value), loadPictureImages(currentVideo.value)])
-  if (!(currentVideo.value?.local_thumbnail_path || currentVideo.value?.thumbnail_path)) loadOsThumbnail(currentVideo.value)
+  await Promise.all([loadForVideo(currentVideo.value), checkFile(currentVideo.value), loadPictureImages(currentVideo.value), loadCovers(currentVideo.value?.id)])
+  if (!activeCoverPath.value) loadOsThumbnail(currentVideo.value)
 }
 
-// Only the Play button navigates to the player
+// Only the Play button opens the video player
 function playVideo() {
   if (!currentVideo.value) return
+  const id = currentVideo.value.id
+  const video = currentVideo.value
   emit('close')
-  router.push({ name: 'VideoPlayer', params: { id: currentVideo.value.id } })
+  emit('play', id, video)
 }
 
 function editMedia() {
   const id = currentVideo.value?.id
   if (!id) return
+  emit('edit', id)
+}
+
+async function editSelectedPerformer() {
+  const id = selectedPerformer.value?.id
+  if (!id) return
+  const videoId = currentVideo.value?.id
+  selectedPerformer.value = null
   emit('close')
-  router.push({ name: 'EditMedia', params: { id } })
+  // Stamp the open video into the current history entry so Back reopens the VideoModal
+  if (videoId) {
+    await router.replace({ name: 'Media', query: { ...route.query, openVideo: videoId } })
+  }
+  router.push({ name: 'EditActress', params: { id } })
 }
 
 const showDeleteConfirm = ref(false)
 const deleting = ref(false)
+
+const showDeletePerformerConfirm = ref(false)
+const deletingPerformer = ref(false)
+
+async function deleteSelectedPerformer() {
+  const id = selectedPerformer.value?.id
+  if (!id) return
+  deletingPerformer.value = true
+  try {
+    await window.db.performers.delete(id)
+    toast.add('Performer deleted.', 'success')
+    showDeletePerformerConfirm.value = false
+    selectedPerformer.value = null
+    // Remove from performers list in current video
+    performers.value = performers.value.filter(p => p.id !== id)
+  } catch {
+    toast.add('Failed to delete performer.', 'error')
+  }
+  deletingPerformer.value = false
+}
 
 async function confirmDelete() {
   const id = currentVideo.value?.id
@@ -549,6 +684,7 @@ async function confirmDelete() {
     await mediaStore.remove(id)
     toast.add('Media deleted.', 'success')
     showDeleteConfirm.value = false
+    emit('delete', id)
     emit('close')
   } catch {
     toast.add('Failed to delete media.', 'error')
@@ -757,7 +893,7 @@ async function openPictureSetFolder() {
     <Transition name="modal">
       <div
         v-if="show && currentVideo"
-        class="fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto py-10"
+        class="fixed inset-0 z-[160] flex items-start justify-center overflow-y-auto py-10"
       >
         <!-- Backdrop -->
         <div class="fixed inset-0 bg-black/70 backdrop-blur-sm" @click="emit('close')" />
@@ -768,8 +904,8 @@ async function openPictureSetFolder() {
           <!-- Hero / Thumbnail -->
           <div class="relative aspect-video bg-gray-200 overflow-hidden">
             <img
-              v-if="(currentVideo.local_thumbnail_path || currentVideo.thumbnail_path) && !thumbnailError"
-              :src="resolveImagePath(currentVideo.local_thumbnail_path || currentVideo.thumbnail_path)"
+              v-if="activeCoverPath && !thumbnailError"
+              :src="toFileUrl(activeCoverPath)"
               :alt="currentVideo.title"
               class="w-full h-full object-cover"
               @error="thumbnailError = true; loadOsThumbnail(currentVideo)"
@@ -790,7 +926,7 @@ async function openPictureSetFolder() {
             />
             <!-- Placeholder when no thumbnail and no images -->
             <div
-              v-if="(!(currentVideo.local_thumbnail_path || currentVideo.thumbnail_path) || thumbnailError) && !(isPicture && pictureImages.length > 0) && !osThumbnail"
+              v-if="(!activeCoverPath || thumbnailError) && !(isPicture && pictureImages.length > 0) && !osThumbnail"
               class="absolute inset-0 flex flex-col items-center justify-center gap-2 opacity-50"
             >
               <svg v-if="isPicture" class="w-20 h-20 text-gray-400" fill="none" stroke="currentColor" stroke-width="1" viewBox="0 0 24 24">
@@ -856,6 +992,20 @@ async function openPictureSetFolder() {
             </button>
           </div>
 
+          <!-- Multi-cover strip — shown when there are 2+ covers -->
+          <div v-if="videoCovers.length > 1" class="flex gap-2 px-6 py-3 overflow-x-auto bg-gray-50 border-t border-gray-100">
+            <button
+              v-for="(cover, i) in videoCovers"
+              :key="cover.id"
+              class="shrink-0 relative rounded-lg overflow-hidden border-2 transition"
+              :class="i === activeCoverIndex ? 'border-[#0B3D91]' : 'border-transparent opacity-60 hover:opacity-90'"
+              @click="activeCoverIndex = i; thumbnailError = false"
+            >
+              <img :src="toFileUrl(cover.path)" class="w-16 h-24 object-cover" />
+              <span v-if="cover.is_primary" class="absolute bottom-0 left-0 right-0 text-center text-[9px] font-bold bg-[#0B3D91]/80 text-white py-0.5">PRIMARY</span>
+            </button>
+          </div>
+
           <!-- Title + Actions -->
           <div class="px-8 pt-5 pb-3">
             <h2 class="text-2xl font-bold text-[#111111]">{{ currentVideo.title }}</h2>
@@ -887,32 +1037,22 @@ async function openPictureSetFolder() {
 
               <!-- Edit -->
               <button
-                class="flex items-center gap-1.5 px-3 py-1.5 bg-gray-100 hover:bg-gray-200 border border-gray-200 text-gray-700 text-xs font-semibold rounded-full transition"
+                class="px-4 py-1.5 text-sm font-semibold bg-[#0B3D91] hover:bg-[#0a3580] text-white rounded-lg transition"
                 @click="editMedia()"
-              >
-                <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" />
-                </svg>
-                Edit
-              </button>
+              >Edit</button>
 
               <!-- Delete -->
               <button
-                class="flex items-center gap-1.5 px-3 py-1.5 bg-red-50 hover:bg-red-100 border border-red-200 text-red-600 text-xs font-semibold rounded-full transition"
+                class="px-4 py-1.5 text-sm font-semibold bg-red-500 hover:bg-red-600 text-white rounded-lg transition"
                 @click="showDeleteConfirm = true"
-              >
-                <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-                </svg>
-                Delete
-              </button>
+              >Delete</button>
 
               <!-- Generate Scenes — full videos with a local file only -->
               <button
                 v-if="currentVideo.video_type === 'full' && currentVideo.local_video_path && !currentVideo.local_video_path.startsWith('[')"
                 class="flex items-center gap-1.5 px-3 py-1.5 bg-violet-50 hover:bg-violet-100 border border-violet-200 text-violet-700 text-xs font-semibold rounded-full transition disabled:opacity-50"
                 :disabled="detecting || cutting"
-                @click="showScenePanel = !showScenePanel"
+                @click="goToSceneCutter()"
               >
                 <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25A2.25 2.25 0 0113.5 18v-2.25z" />
@@ -1014,7 +1154,7 @@ async function openPictureSetFolder() {
 
               <!-- Find Cover -->
               <button
-                v-if="(!currentVideo.thumbnail_path && !currentVideo.local_thumbnail_path) || thumbnailError"
+                v-if="!activeCoverPath || thumbnailError"
                 class="flex items-center gap-1.5 px-3 py-1.5 bg-violet-50 hover:bg-violet-100 border border-violet-200 text-violet-700 text-xs font-semibold rounded-full transition disabled:opacity-50"
                 :disabled="findingCover"
                 @click="findCoverInLibrary"
@@ -1030,7 +1170,7 @@ async function openPictureSetFolder() {
 
               <!-- Download Cover from S3 -->
               <button
-                v-if="currentVideo.thumbnail_path && currentVideo.thumbnail_path.startsWith('http') && !currentVideo.local_thumbnail_path"
+                v-if="currentVideo.thumbnail_path && currentVideo.thumbnail_path.startsWith('http') && !currentVideo.local_thumbnail_path && videoCovers.length === 0"
                 class="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 text-xs font-semibold rounded-full transition disabled:opacity-50"
                 :disabled="downloadingCover"
                 @click="downloadCoverFromS3"
@@ -1054,7 +1194,7 @@ async function openPictureSetFolder() {
 
               <!-- Upload Thumbnail to S3 — shown when local thumbnail exists but not yet on S3 -->
               <button
-                v-if="currentVideo.local_thumbnail_path && !currentVideo.thumbnail_path && isOnline"
+                v-if="currentVideo.local_thumbnail_path && !currentVideo.thumbnail_path && isOnline && videoCovers.length === 0"
                 class="flex items-center gap-1.5 px-3 py-1.5 bg-orange-50 hover:bg-orange-100 border border-orange-200 text-orange-700 text-xs font-semibold rounded-full transition disabled:opacity-50"
                 :disabled="uploadingThumb"
                 @click="uploadThumbToS3"
@@ -1185,29 +1325,23 @@ async function openPictureSetFolder() {
                     {{ new Date(currentVideo.published_at).getFullYear() }}
                   </span>
                 </div>
-                <div class="text-sm pt-1 space-y-1">
+                <!-- Left col: scene/content fields -->
+                <div class="text-sm pt-1 space-y-1.5">
                   <p v-if="currentVideo.topic"><span class="text-gray-300">Topic:</span> {{ currentVideo.topic }}</p>
                   <p v-if="currentVideo.cast_scene"><span class="text-gray-300">Cast:</span> {{ currentVideo.cast_scene }}</p>
+                  <p v-if="currentVideo.clothing"><span class="text-gray-300">Clothing:</span> {{ currentVideo.clothing }}</p>
                   <p v-if="currentVideo.keywords"><span class="text-gray-300">Keywords:</span> {{ currentVideo.keywords }}</p>
                 </div>
               </div>
-              <div class="w-48 shrink-0 text-sm space-y-2">
-                <p v-if="currentVideo.studio_name">
-                  <span class="text-gray-400">Studio: </span>
-                  <span class="text-[#111111]">{{ currentVideo.studio_name }}</span>
+              <!-- Right col: production fields -->
+              <div class="w-52 shrink-0 text-sm space-y-1.5">
+                <p v-if="currentVideo.studio_name"><span class="text-gray-300">Studio:</span> {{ currentVideo.studio_name }}</p>
+                <p v-if="currentVideo.video_type === 'scene' ? currentVideo.distributor : (currentVideo.location || currentVideo.distributor)">
+                  <span class="text-gray-300">Distributor:</span>
+                  {{ currentVideo.video_type === 'scene' ? currentVideo.distributor : (currentVideo.location || currentVideo.distributor) }}
                 </p>
-                <p v-if="currentVideo.distributor">
-                  <span class="text-gray-400">Location: </span>
-                  <span class="text-[#111111]">{{ currentVideo.distributor }}</span>
-                </p>
-                <p v-if="currentVideo.clothing">
-                  <span class="text-gray-400">Clothing: </span>
-                  <span class="text-[#111111]">{{ currentVideo.clothing }}</span>
-                </p>
-                <p v-if="currentVideo.cumshot_location">
-                  <span class="text-gray-400">Cumshot Location: </span>
-                  <span class="text-[#111111]">{{ currentVideo.cumshot_location }}</span>
-                </p>
+                <p v-if="currentVideo.cumshot_location"><span class="text-gray-300">Cumshot:</span> {{ currentVideo.cumshot_location }}</p>
+                <p v-if="currentVideo.ethnicity"><span class="text-gray-300">Ethnicity:</span> {{ currentVideo.ethnicity }}</p>
               </div>
             </div>
           </div>
@@ -1215,14 +1349,21 @@ async function openPictureSetFolder() {
           <!-- Tabs -->
           <div class="px-8 border-t border-gray-200">
             <div class="flex gap-8 pt-4">
-              <!-- Scenes tab — only for full videos (first) -->
+              <!-- Images tab — picture sets: FIRST -->
+              <button
+                v-if="isPicture"
+                class="pb-3 text-sm font-semibold transition border-b-2"
+                :class="activeTab === 'related' ? 'text-[#0B3D91] border-[#0B3D91]' : 'text-gray-400 border-transparent hover:text-[#111111]'"
+                @click="activeTab = 'related'"
+              >Images ({{ pictureImages.length }})</button>
+              <!-- Scenes tab — full videos: first -->
               <button
                 v-if="currentVideo.video_type === 'full'"
                 class="pb-3 text-sm font-semibold transition border-b-2"
                 :class="activeTab === 'scenes' ? 'text-[#0B3D91] border-[#0B3D91]' : 'text-gray-400 border-transparent hover:text-[#111111]'"
                 @click="activeTab = 'scenes'"
               >Scenes ({{ scenes.length }})</button>
-              <!-- Full Video tab — only for scenes (first) -->
+              <!-- Full Video tab — scenes: first -->
               <button
                 v-if="currentVideo.video_type === 'scene'"
                 class="pb-3 text-sm font-semibold transition border-b-2"
@@ -1239,12 +1380,6 @@ async function openPictureSetFolder() {
                 :class="activeTab === 'details' ? 'text-[#0B3D91] border-[#0B3D91]' : 'text-gray-400 border-transparent hover:text-[#111111]'"
                 @click="activeTab = 'details'"
               >Details</button>
-              <!-- More Like This — last tab -->
-              <button
-                class="pb-3 text-sm font-semibold transition border-b-2"
-                :class="activeTab === 'related' ? 'text-[#0B3D91] border-[#0B3D91]' : 'text-gray-400 border-transparent hover:text-[#111111]'"
-                @click="activeTab = 'related'"
-              >{{ isPicture ? `Images (${pictureImages.length})` : 'More Like This' }}</button>
             </div>
           </div>
 
@@ -1328,18 +1463,34 @@ async function openPictureSetFolder() {
               <div v-else class="overflow-x-auto">
                 <table class="w-full border-collapse">
                   <thead>
-                    <tr class="border-b border-gray-200">
-                      <th class="text-left pb-3 pr-4 font-semibold text-xs text-gray-400 uppercase tracking-wide">Name</th>
-                      <th class="pb-3 pr-4 font-semibold text-xs text-gray-400 uppercase tracking-wide text-center">Fav</th>
-                      <th class="pb-3 pr-4 font-semibold text-xs text-gray-400 uppercase tracking-wide text-center">Scenes</th>
-                      <th class="pb-3 pr-4 font-semibold text-xs text-gray-400 uppercase tracking-wide text-center">Movies</th>
-                      <th class="pb-3 pr-4 font-semibold text-xs text-gray-400 uppercase tracking-wide text-center">Pictures</th>
-                      <th class="pb-3 font-semibold text-xs text-gray-400 uppercase tracking-wide">Date Added</th>
+                    <tr class="border-b border-gray-200 select-none">
+                      <th
+                        v-for="col in [
+                          { key: 'name', label: 'Name', cls: 'text-left pb-3 pr-4' },
+                          { key: 'fav', label: 'Fav', cls: 'pb-3 pr-4 text-center' },
+                          { key: 'scenes', label: 'Scenes', cls: 'pb-3 pr-4 text-center' },
+                          { key: 'movies', label: 'Movies', cls: 'pb-3 pr-4 text-center' },
+                          { key: 'pictures', label: 'Pictures', cls: 'pb-3 pr-4 text-center' },
+                          { key: 'created_at', label: 'Date Added', cls: 'pb-3 text-left' },
+                        ]"
+                        :key="col.key"
+                        :class="[col.cls, 'font-semibold text-xs uppercase tracking-wide cursor-pointer hover:text-[#0B3D91] transition', perfSortBy === col.key ? 'text-[#0B3D91]' : 'text-gray-400']"
+                        @click="setPerfSort(col.key)"
+                      >
+                        <span class="inline-flex items-center gap-0.5">
+                          {{ col.label }}
+                          <svg class="w-3 h-3 shrink-0" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                            <path v-if="perfSortBy === col.key && perfSortDir === 'asc'" stroke-linecap="round" stroke-linejoin="round" d="M5 15l7-7 7 7" />
+                            <path v-else-if="perfSortBy === col.key && perfSortDir === 'desc'" stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+                            <path v-else stroke-linecap="round" stroke-linejoin="round" d="M8 9l4-4 4 4M8 15l4 4 4-4" class="opacity-30" />
+                          </svg>
+                        </span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr
-                      v-for="p in performers"
+                      v-for="p in sortedPerformers"
                       :key="p.id"
                       class="border-b border-gray-100 hover:bg-[#F0F4FF] transition cursor-pointer"
                       @click="openPerformerPopup(p)"
@@ -1376,30 +1527,51 @@ async function openPictureSetFolder() {
             <!-- Scenes tab (full video) -->
             <div v-if="activeTab === 'scenes'">
               <div v-if="scenes.length === 0" class="text-sm text-gray-400 py-4 text-center">No scenes linked to this video.</div>
-              <div v-else class="grid grid-cols-3 gap-4">
+              <div v-else class="flex flex-col divide-y divide-gray-100">
                 <div
                   v-for="s in scenes"
                   :key="s.id"
-                  class="bg-white rounded-xl border border-gray-200 overflow-hidden cursor-pointer group hover:border-[#0B3D91]/50 transition"
-                  @click="selectVideo(s)"
+                  class="flex items-center gap-4 py-3 hover:bg-gray-50 rounded-lg px-2 transition group"
                 >
-                  <div class="aspect-video bg-gray-100 overflow-hidden relative">
-                    <img v-if="sceneThumbnails[s.id]" :src="sceneThumbnails[s.id]" :alt="s.title" class="w-full h-full object-cover group-hover:opacity-80 transition" />
-                    <img v-else-if="s.local_thumbnail_path || s.thumbnail_path" :src="resolveImagePath(s.local_thumbnail_path || s.thumbnail_path)" :alt="s.title" class="w-full h-full object-cover group-hover:opacity-80 transition" />
-                    <div v-else class="w-full h-full flex items-center justify-center bg-gray-200">
-                      <svg class="w-10 h-10 text-gray-400" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
+                  <!-- Thumbnail -->
+                  <div class="w-24 h-14 shrink-0 rounded-lg overflow-hidden bg-gray-100 relative">
+                    <img v-if="sceneThumbnails[s.id]" :src="sceneThumbnails[s.id]" :alt="s.title" class="w-full h-full object-cover" />
+                    <img v-else-if="s.local_thumbnail_path || s.thumbnail_path" :src="resolveImagePath(s.local_thumbnail_path || s.thumbnail_path)" :alt="s.title" class="w-full h-full object-cover" />
+                    <div v-else class="w-full h-full flex items-center justify-center">
+                      <svg class="w-6 h-6 text-gray-400" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
                     </div>
-                    <div class="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition bg-black/30">
-                      <div class="w-10 h-10 bg-white/20 backdrop-blur-sm rounded-full flex items-center justify-center border border-white/30">
-                        <svg class="w-4 h-4 text-white" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                          <circle cx="12" cy="12" r="10" /><path d="M12 8v4m0 4h.01" />
-                        </svg>
-                      </div>
+                    <!-- Scene number badge -->
+                    <div class="absolute bottom-1 left-1 px-1 py-0.5 bg-black/60 rounded text-[9px] text-white font-semibold leading-none">
+                      #{{ s.scene_number || '' }}
                     </div>
                   </div>
-                  <div class="p-3">
+
+                  <!-- Title + duration -->
+                  <div class="flex-1 min-w-0">
                     <p class="font-semibold text-sm truncate text-[#111111]">{{ s.title }}</p>
-                    <p class="text-xs text-gray-500 mt-0.5">{{ formatDuration(s.duration) || '—' }}</p>
+                    <p class="text-xs text-gray-400 mt-0.5">{{ formatDuration(s.duration) || '—' }}</p>
+                  </div>
+
+                  <!-- Action buttons -->
+                  <div class="flex items-center gap-2 shrink-0">
+                    <button
+                      class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B3D91] text-white text-xs font-semibold hover:bg-[#0B3D91]/80 transition"
+                      title="Play scene"
+                      @click.stop="emit('play', s.id, s); emit('close')"
+                    >
+                      <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
+                      Play
+                    </button>
+                    <button
+                      class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gray-100 text-gray-600 text-xs font-semibold hover:bg-gray-200 transition"
+                      title="View scene details"
+                      @click.stop="selectVideo(s)"
+                    >
+                      <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <circle cx="12" cy="12" r="10" /><path d="M12 8v4m0 4h.01" />
+                      </svg>
+                      Details
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1435,108 +1607,94 @@ async function openPictureSetFolder() {
 
             <!-- Details -->
             <div v-if="activeTab === 'details'" class="text-sm text-[#111111]">
-              <div class="grid grid-cols-2 gap-x-8 gap-y-3">
-                <!-- Duration / Images -->
-                <div v-if="!isPicture">
-                  <span class="text-gray-400">Duration: </span>
-                  <span>{{ formatDuration(currentVideo.duration) || 'N/A' }}</span>
+              <div class="grid grid-cols-3 gap-x-6 gap-y-3">
+                <!-- Col 1: Media Info -->
+                <div>
+                  <span class="text-gray-400">{{ isPicture ? 'Images' : 'Duration' }}: </span>
+                  <span>{{ isPicture ? (pictureImages.length || 'N/A') : (formatDuration(currentVideo.duration) || 'N/A') }}</span>
                 </div>
-                <div v-if="isPicture">
-                  <span class="text-gray-400">Images: </span>
-                  <span>{{ pictureImages.length || 'N/A' }}</span>
-                </div>
-                <!-- Year -->
                 <div>
                   <span class="text-gray-400">Year: </span>
                   <span>{{ currentVideo.published_at ? new Date(currentVideo.published_at).getFullYear() : 'N/A' }}</span>
                 </div>
-                <!-- Scene number -->
-                <div>
-                  <span class="text-gray-400">Scene #: </span>
-                  <span>{{ currentVideo.scene_number || 'N/A' }}</span>
-                </div>
-                <!-- Studio -->
-                <div>
-                  <span class="text-gray-400">Studio: </span>
-                  <span>{{ currentVideo.studio_name || 'N/A' }}</span>
-                </div>
-                <!-- Location -->
-                <div>
-                  <span class="text-gray-400">Location: </span>
-                  <span>{{ currentVideo.location || 'N/A' }}</span>
-                </div>
-                <!-- Distributor -->
-                <div>
-                  <span class="text-gray-400">Distributor: </span>
-                  <span>{{ currentVideo.distributor || 'N/A' }}</span>
-                </div>
-                <!-- Director -->
-                <div>
-                  <span class="text-gray-400">Director: </span>
-                  <span>{{ currentVideo.director || 'N/A' }}</span>
-                </div>
-                <!-- Country of Origin -->
-                <div>
-                  <span class="text-gray-400">Country of Origin: </span>
-                  <span>{{ currentVideo.country_of_origin || 'N/A' }}</span>
-                </div>
-                <!-- Quality -->
-                <div>
-                  <span class="text-gray-400">Quality: </span>
-                  <span>{{ currentVideo.quality || 'N/A' }}</span>
-                </div>
-                <!-- Topic -->
-                <div>
-                  <span class="text-gray-400">Topic: </span>
-                  <span>{{ currentVideo.topic || 'N/A' }}</span>
-                </div>
-                <!-- Cast Scene -->
-                <div>
-                  <span class="text-gray-400">Cast Scene: </span>
-                  <span>{{ currentVideo.cast_scene || 'N/A' }}</span>
-                </div>
-                <!-- Ethnicity -->
-                <div>
-                  <span class="text-gray-400">Ethnicity: </span>
-                  <span>{{ currentVideo.ethnicity || 'N/A' }}</span>
-                </div>
-                <!-- Clothing -->
-                <div>
-                  <span class="text-gray-400">Clothing: </span>
-                  <span>{{ currentVideo.clothing || 'N/A' }}</span>
-                </div>
-                <!-- Cumshot location -->
-                <div>
-                  <span class="text-gray-400">Cumshot Location: </span>
-                  <span>{{ currentVideo.cumshot_location || 'N/A' }}</span>
-                </div>
-                <!-- Keywords -->
-                <div>
-                  <span class="text-gray-400">Keywords: </span>
-                  <span>{{ currentVideo.keywords || 'N/A' }}</span>
-                </div>
-                <!-- Interracial -->
-                <div>
-                  <span class="text-gray-400">Interracial: </span>
-                  <span>{{ currentVideo.is_interracial ? 'Yes' : 'No' }}</span>
-                </div>
-                <!-- Lesbian -->
-                <div>
-                  <span class="text-gray-400">Lesbian: </span>
-                  <span>{{ currentVideo.is_lesbian ? 'Yes' : 'No' }}</span>
-                </div>
-                <!-- Date Added -->
                 <div>
                   <span class="text-gray-400">Date Added: </span>
                   <span>{{ currentVideo.created_at ? formatDate(currentVideo.created_at) : 'N/A' }}</span>
                 </div>
+
+                <div>
+                  <span class="text-gray-400">Studio: </span>
+                  <span>{{ currentVideo.studio_name || 'N/A' }}</span>
+                </div>
+                <div>
+                  <span class="text-gray-400">Distributor: </span>
+                  <span>{{ currentVideo.video_type === 'scene' ? (currentVideo.distributor || 'N/A') : (currentVideo.location || currentVideo.distributor || 'N/A') }}</span>
+                </div>
+                <div>
+                  <span class="text-gray-400">Director: </span>
+                  <span>{{ currentVideo.director || 'N/A' }}</span>
+                </div>
+
+                <div>
+                  <span class="text-gray-400">Scene #: </span>
+                  <span>{{ currentVideo.scene_number || 'N/A' }}</span>
+                </div>
+                <div>
+                  <span class="text-gray-400">Quality: </span>
+                  <span>{{ currentVideo.quality || 'N/A' }}</span>
+                </div>
+                <div>
+                  <span class="text-gray-400">Country of Origin: </span>
+                  <span>{{ currentVideo.country_of_origin || 'N/A' }}</span>
+                </div>
+
+                <div>
+                  <span class="text-gray-400">Topic: </span>
+                  <span>{{ currentVideo.topic || 'N/A' }}</span>
+                </div>
+                <div>
+                  <span class="text-gray-400">Cast Scene: </span>
+                  <span>{{ currentVideo.cast_scene || 'N/A' }}</span>
+                </div>
+                <div>
+                  <span class="text-gray-400">Ethnicity: </span>
+                  <span>{{ currentVideo.ethnicity || 'N/A' }}</span>
+                </div>
+
+                <div>
+                  <span class="text-gray-400">Clothing: </span>
+                  <span>{{ currentVideo.clothing || 'N/A' }}</span>
+                </div>
+                <div>
+                  <span class="text-gray-400">Cumshot Location: </span>
+                  <span>{{ currentVideo.cumshot_location || 'N/A' }}</span>
+                </div>
+                <div>
+                  <span class="text-gray-400">Keywords: </span>
+                  <span>{{ currentVideo.keywords || 'N/A' }}</span>
+                </div>
+
+                <div>
+                  <span class="text-gray-400">Interracial: </span>
+                  <span>{{ currentVideo.is_interracial ? 'Yes' : 'No' }}</span>
+                </div>
+                <div>
+                  <span class="text-gray-400">Lesbian: </span>
+                  <span>{{ currentVideo.is_lesbian ? 'Yes' : 'No' }}</span>
+                </div>
               </div>
-              <!-- Description (full width) -->
+
+              <!-- Description -->
               <div class="mt-4 pt-4 border-t border-gray-100">
                 <p class="text-gray-400 mb-1">Description</p>
                 <p class="leading-relaxed text-gray-600">{{ currentVideo.description || 'N/A' }}</p>
               </div>
-              <!-- File path (full width) -->
+              <!-- Synopsis -->
+              <div class="mt-4 pt-4 border-t border-gray-100">
+                <p class="text-gray-400 mb-1">Synopsis</p>
+                <p class="leading-relaxed text-gray-600">{{ currentVideo.synopsis || 'N/A' }}</p>
+              </div>
+              <!-- File path -->
               <div v-if="!isPicture" class="mt-4 pt-4 border-t border-gray-100">
                 <span class="text-gray-400">File: </span>
                 <span class="text-xs break-all text-gray-500">{{ currentVideo.video_path || 'N/A' }}</span>
@@ -1640,12 +1798,12 @@ async function openPictureSetFolder() {
         @click.self.stop="selectedPerformer = null"
       >
         <div class="fixed inset-0 bg-black/70 backdrop-blur-sm" @click.stop="selectedPerformer = null" />
-        <div class="relative w-[96vw] max-w-[1200px] bg-white rounded-2xl shadow-2xl overflow-hidden">
+        <div class="relative w-[96vw] max-w-[1300px] bg-white rounded-2xl shadow-2xl overflow-hidden">
 
           <!-- Portrait + tab content -->
           <div class="flex">
             <!-- Portrait -->
-            <div class="relative w-[260px] shrink-0 bg-gray-100 flex items-center justify-center overflow-hidden" style="min-height:320px">
+            <div class="relative w-[200px] shrink-0 bg-gray-100 flex items-center justify-center overflow-hidden" style="min-height:220px">
               <img
                 v-if="selectedPerformer.profile_image_path"
                 :src="resolveImagePath(selectedPerformer.profile_image_path)"
@@ -1653,7 +1811,7 @@ async function openPictureSetFolder() {
                 class="w-full h-full object-cover absolute inset-0"
               />
               <div v-else class="flex flex-col items-center justify-center gap-2 opacity-60">
-                <svg class="w-24 h-24 text-gray-400" fill="currentColor" viewBox="0 0 24 24"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z" /></svg>
+                <svg class="w-28 h-28 text-gray-400" fill="currentColor" viewBox="0 0 24 24"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z" /></svg>
                 <span class="text-gray-400 text-xs font-medium">No Photo</span>
               </div>
             </div>
@@ -1670,56 +1828,85 @@ async function openPictureSetFolder() {
                   @click="selectedPerformerTab = tab.key"
                 >{{ tab.label }}</button>
                 <div class="flex-1" />
-                <button class="p-2 rounded-full hover:bg-gray-100 text-gray-500 hover:text-[#111111] transition" @click="selectedPerformer = null">
+                <!-- Delete confirm inline -->
+                <template v-if="showDeletePerformerConfirm">
+                  <span class="text-xs text-gray-500 mr-2">Delete performer?</span>
+                  <button
+                    class="px-3 py-1.5 mr-1 text-sm font-semibold bg-red-600 hover:bg-red-700 text-white rounded-lg transition"
+                    :disabled="deletingPerformer"
+                    @click="deleteSelectedPerformer()"
+                  >{{ deletingPerformer ? '…' : 'Yes, Delete' }}</button>
+                  <button
+                    class="px-3 py-1.5 mr-2 text-sm font-semibold bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg transition"
+                    @click="showDeletePerformerConfirm = false"
+                  >Cancel</button>
+                </template>
+                <template v-else>
+                  <button
+                    class="px-4 py-1.5 mr-2 text-sm font-semibold bg-[#0B3D91] hover:bg-[#0a3580] text-white rounded-lg transition"
+                    title="Edit performer"
+                    @click="editSelectedPerformer()"
+                  >Edit</button>
+                  <button
+                    class="px-4 py-1.5 mr-2 text-sm font-semibold bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-lg transition"
+                    title="Delete performer"
+                    @click="showDeletePerformerConfirm = true"
+                  >Delete</button>
+                </template>
+                <button class="p-2 rounded-full hover:bg-gray-100 text-gray-500 hover:text-[#111111] transition" @click="selectedPerformer = null; showDeletePerformerConfirm = false">
                   <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12" /></svg>
                 </button>
               </div>
 
               <div class="flex-1 overflow-y-auto">
-                <!-- Bio -->
-                <div v-if="selectedPerformerTab === 'bio'" class="p-6">
-                  <h2 class="text-2xl font-bold text-[#111111] mb-1">{{ selectedPerformer.name }}</h2>
-                  <p class="text-sm text-gray-500 mb-4">{{ selectedPerformer.videos_count || 0 }} videos</p>
-                  <div class="grid grid-cols-2 gap-x-8 gap-y-2 text-sm">
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Gender:</span><span class="text-[#111111]">{{ selectedPerformer.gender || 'N/A' }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Birthdate:</span><span class="text-[#111111]">{{ selectedPerformer.birthdate ? new Date(selectedPerformer.birthdate).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }) : 'N/A' }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Height:</span><span class="text-[#111111]">{{ selectedPerformer.height_cm ? selectedPerformer.height_cm + ' cm' : 'N/A' }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Ethnicity:</span><span class="text-[#111111]">{{ selectedPerformer.ethnicity || 'N/A' }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Breast size:</span><span class="text-[#111111]">{{ selectedPerformer.breast_size || 'N/A' }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Eye color:</span><span class="text-[#111111]">{{ selectedPerformer.eye_color || 'N/A' }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Tattoos:</span><span class="text-[#111111]">{{ selectedPerformer.tattoos_desc || (selectedPerformer.tattoos ? 'Yes' : 'None') }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Hair color:</span><span class="text-[#111111]">{{ selectedPerformer.hair_color || 'N/A' }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Piercings:</span><span class="text-[#111111]">{{ selectedPerformer.piercings_desc || (selectedPerformer.piercings ? 'Yes' : 'None') }}</span></div>
-                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Body type:</span><span class="text-[#111111]">{{ selectedPerformer.body_type || 'N/A' }}</span></div>
+                <!-- Bio — same layout as Actress.vue -->
+                <div v-if="selectedPerformerTab === 'bio'" class="p-4 text-sm">
+                  <div class="grid grid-cols-2 gap-x-8 gap-y-2">
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Name:</span><span class="text-[#111111] font-semibold">{{ selectedPerformer.name }}</span></div>
                     <div class="flex"><span class="text-gray-400 w-28 shrink-0">Status:</span><span class="text-[#111111]">{{ selectedPerformer.is_active ? 'Active' : 'Inactive' }}</span></div>
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Alias:</span><span class="text-[#111111]">{{ selectedPerformer.alias || 'N/A' }}</span></div>
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Years active:</span><span class="text-[#111111]">{{ (selectedPerformer.career_start || selectedPerformer.career_end) ? ((selectedPerformer.career_start || '?') + '–' + (selectedPerformer.career_end || 'present')) : 'N/A' }}</span></div>
+                    <div class="flex items-center">
+                      <span class="text-gray-400 w-28 shrink-0">IAFD Link:</span>
+                      <a v-if="selectedPerformer.iafd_url" :href="selectedPerformer.iafd_url" target="_blank" class="inline-flex items-center gap-1 text-[#0B3D91] hover:underline">
+                        <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" /></svg>
+                        View profile
+                      </a>
+                      <span v-else class="text-[#111111]">N/A</span>
+                    </div>
+                    <div />
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Real name:</span><span class="text-[#111111]">{{ selectedPerformer.real_name || 'N/A' }}</span></div>
+                    <div />
+                    <div class="col-span-2 border-t border-gray-100 my-1" />
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Gender:</span><span class="text-[#111111]">{{ selectedPerformer.gender || 'N/A' }}</span></div>
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Height:</span><span class="text-[#111111]">{{ selectedPerformer.height_cm ? selectedPerformer.height_cm + ' cm' : 'N/A' }}</span></div>
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Birthday:</span><span class="text-[#111111]">{{ selectedPerformer.birthdate ? new Date(selectedPerformer.birthdate).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }) : 'N/A' }}</span></div>
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Tattoo:</span><span class="text-[#111111]">{{ selectedPerformer.tattoos_desc || (selectedPerformer.tattoos ? 'Yes' : 'None') }}</span></div>
+                    <div class="flex col-span-2"><span class="text-gray-400 w-28 shrink-0">Ethnicity:</span><span class="text-[#111111]">{{ selectedPerformer.ethnicity || 'N/A' }}</span></div>
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Breast size:</span><span class="text-[#111111]">{{ selectedPerformer.breast_size || 'N/A' }}</span></div>
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Piercing:</span><span class="text-[#111111]">{{ selectedPerformer.piercings_desc || (selectedPerformer.piercings ? 'Yes' : 'None') }}</span></div>
+                    <div class="flex"><span class="text-gray-400 w-28 shrink-0">Hair color:</span><span class="text-[#111111]">{{ selectedPerformer.hair_color || 'N/A' }}</span></div>
+                    <div />
                   </div>
                   <div v-if="selectedPerformer.bio" class="mt-5 pt-4 border-t border-gray-100">
                     <h3 class="text-base font-bold mb-2">Biography</h3>
-                    <p class="text-sm text-[#111111] leading-relaxed">{{ selectedPerformer.bio }}</p>
+                    <p class="text-sm text-[#111111] leading-relaxed" v-html="selectedPerformer.bio.replace(/\n/g, '<br>')"></p>
                   </div>
                 </div>
 
                 <!-- Background -->
-                <div v-else-if="selectedPerformerTab === 'background'" class="p-6">
-                  <h3 class="text-lg font-bold mb-4">Background Information</h3>
-                  <div class="grid grid-cols-2 gap-x-8 gap-y-4 text-sm text-[#111111]">
-                    <div><h4 class="font-semibold mb-1">Ethnicity</h4><p>{{ selectedPerformer.ethnicity || 'N/A' }}</p></div>
-                    <div><h4 class="font-semibold mb-1">Hair</h4><p>{{ [selectedPerformer.hair_color, selectedPerformer.hair_length].filter(Boolean).join(', ') || 'N/A' }}</p></div>
-                    <div><h4 class="font-semibold mb-1">Eye Color</h4><p>{{ selectedPerformer.eye_color || 'N/A' }}</p></div>
-                    <div><h4 class="font-semibold mb-1">Body Type</h4><p>{{ selectedPerformer.body_type || 'N/A' }}</p></div>
-                    <div><h4 class="font-semibold mb-1">Height</h4><p>{{ selectedPerformer.height_cm ? selectedPerformer.height_cm + ' cm' : 'N/A' }}</p></div>
-                    <div><h4 class="font-semibold mb-1">Breast Size</h4><p>{{ selectedPerformer.breast_size || 'N/A' }}</p></div>
-                    <div><h4 class="font-semibold mb-1">Tattoos</h4><p>{{ selectedPerformer.tattoos_desc || (selectedPerformer.tattoos ? 'Yes' : 'None') }}</p></div>
-                    <div><h4 class="font-semibold mb-1">Piercings</h4><p>{{ selectedPerformer.piercings_desc || (selectedPerformer.piercings ? 'Yes' : 'None') }}</p></div>
+                <div v-else-if="selectedPerformerTab === 'background'" class="p-6 text-sm text-[#111111]">
+                  <div v-if="selectedPerformer.bio">
+                    <p class="leading-relaxed" v-html="selectedPerformer.bio.replace(/\n/g, '<br>')"></p>
                   </div>
-                  <div v-if="selectedPerformer.bio" class="mt-4 pt-4 border-t border-gray-100 text-sm"><p class="leading-relaxed text-[#111111]">{{ selectedPerformer.bio }}</p></div>
+                  <p v-else class="text-gray-400">No biography available.</p>
                 </div>
 
                 <!-- Awards -->
                 <div v-else-if="selectedPerformerTab === 'awards'" class="p-6">
                   <h3 class="text-lg font-bold mb-4">Awards & Nominations</h3>
                   <div v-if="selectedPerformer.awards && selectedPerformer.awards.length" class="space-y-3">
-                    <div v-for="award in selectedPerformer.awards" :key="award.id" class="flex items-center gap-4 bg-white rounded-lg border border-gray-200 p-4">
+                    <div v-for="award in [...selectedPerformer.awards].sort((a, b) => (b.year || 0) - (a.year || 0))" :key="award.id" class="flex items-center gap-4 bg-white rounded-lg border border-gray-200 p-4">
                       <span class="text-gray-500 text-sm font-mono w-12 shrink-0">{{ award.year }}</span>
                       <div class="flex-1 min-w-0">
                         <p class="text-sm text-[#111111] font-semibold">{{ award.title }}</p>
@@ -1734,32 +1921,58 @@ async function openPictureSetFolder() {
             </div>
           </div>
 
-          <!-- Videos -->
-          <div class="border-t border-gray-200 px-6 py-5">
-            <h3 class="text-base font-bold mb-3">Videos <span class="text-xs font-normal text-gray-500">({{ selectedPerformerVideos.length }})</span></h3>
-            <div v-if="selectedPerformerVideos.length === 0" class="text-sm text-gray-500 text-center py-4">No videos found.</div>
-            <div v-else class="overflow-x-auto">
+          <!-- Media tabs -->
+          <div class="border-t border-gray-200 px-6 pt-4 pb-2 flex flex-col" style="max-height:480px">
+            <div class="flex items-center gap-3 mb-3 shrink-0 flex-wrap">
+              <h3 class="text-base font-bold">Media</h3>
+              <div class="flex gap-1">
+                <button
+                  class="px-3 py-1 rounded-full text-xs font-semibold transition border"
+                  :class="selectedPerformerMediaTab === 'full' ? 'bg-[#0B3D91] border-[#0B3D91] text-white' : 'border-gray-200 text-gray-500 hover:border-[#0B3D91] hover:text-[#0B3D91]'"
+                  @click="selectedPerformerMediaTab = 'full'"
+                >Full Movies <span class="opacity-70">({{ spFullCount }})</span></button>
+                <button
+                  class="px-3 py-1 rounded-full text-xs font-semibold transition border"
+                  :class="selectedPerformerMediaTab === 'scene' ? 'bg-violet-600 border-violet-600 text-white' : 'border-gray-200 text-gray-500 hover:border-violet-500 hover:text-violet-600'"
+                  @click="selectedPerformerMediaTab = 'scene'"
+                >Scenes <span class="opacity-70">({{ spSceneCount }})</span></button>
+                <button
+                  class="px-3 py-1 rounded-full text-xs font-semibold transition border"
+                  :class="selectedPerformerMediaTab === 'picture' ? 'bg-pink-600 border-pink-600 text-white' : 'border-gray-200 text-gray-500 hover:border-pink-500 hover:text-pink-600'"
+                  @click="selectedPerformerMediaTab = 'picture'"
+                >Photo Sets <span class="opacity-70">({{ spPictureCount }})</span></button>
+              </div>
+            </div>
+            <div v-if="spFilteredVideos.length === 0" class="flex items-center justify-center py-6 text-gray-500 text-sm shrink-0">
+              No {{ selectedPerformerMediaTab === 'full' ? 'full movies' : selectedPerformerMediaTab === 'scene' ? 'scenes' : 'photo sets' }} found.
+            </div>
+            <div v-else class="flex-1 overflow-y-auto min-h-0">
               <table class="w-full text-sm">
-                <thead>
-                  <tr class="border-b border-gray-200 text-gray-400 text-xs uppercase tracking-wide">
-                    <th class="text-left pb-3 pr-4 font-semibold">Type</th>
-                    <th class="text-left pb-3 pr-4 font-semibold">Title</th>
-                    <th class="text-left pb-3 pr-4 font-semibold">Distributor</th>
-                    <th class="text-left pb-3 pr-4 font-semibold">Scene #</th>
-                    <th class="text-left pb-3 pr-4 font-semibold">Year</th>
-                    <th class="text-left pb-3 font-semibold">Added</th>
+                <thead class="sticky top-0 bg-white z-10">
+                  <tr class="border-b border-gray-200 text-xs uppercase tracking-wide">
+                    <th v-for="col in [{ key: 'title', label: 'Title' }, { key: 'distributor', label: 'Distributor' }, ...(selectedPerformerMediaTab === 'scene' ? [{ key: 'scene_number', label: 'Scene #' }] : []), { key: 'year', label: 'Year' }, { key: 'created_at', label: 'Added' }]"
+                      :key="col.key"
+                      class="text-left pb-3 pr-4 font-semibold cursor-pointer select-none whitespace-nowrap transition"
+                      :class="spSortBy === col.key ? 'text-[#0B3D91]' : 'text-gray-400 hover:text-gray-600'"
+                      @click="setSpSort(col.key)"
+                    >
+                      <span class="inline-flex items-center gap-1">{{ col.label }}<span v-if="spSortBy === col.key" class="text-[10px]">{{ spSortDir === 'asc' ? '▲' : '▼' }}</span><span v-else class="text-[10px] opacity-30">▲</span></span>
+                    </th>
+                    <th class="pb-3 w-6 text-left text-gray-400 font-semibold text-xs uppercase tracking-wide">Fav</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100">
-                  <tr v-for="v in selectedPerformerVideos" :key="v.id" class="hover:bg-blue-50 transition cursor-pointer" @click="() => { selectedPerformer = null; selectVideo(v) }">
-                    <td class="py-2.5 pr-4">
-                      <span class="text-[10px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wide" :class="v.video_type === 'scene' ? 'bg-violet-600/80 text-white' : 'bg-[#0B3D91]/80 text-white'">{{ v.video_type === 'scene' ? 'Scene' : v.video_type === 'picture' ? 'Pic' : 'Full' }}</span>
+                  <tr v-for="v in spSortedVideos" :key="v.id" class="hover:bg-blue-50 transition cursor-pointer" @click="() => { selectedPerformer = null; selectVideo(v) }">
+                    <td class="py-2.5 pr-4 text-[#111111] font-medium max-w-[300px] truncate">{{ v.title }}</td>
+                    <td class="py-2.5 pr-4 text-gray-500">{{ v.distributor || '—' }}</td>
+                    <td v-if="selectedPerformerMediaTab === 'scene'" class="py-2.5 pr-4 text-gray-500">{{ v.scene_number || '—' }}</td>
+                    <td class="py-2.5 pr-4 text-gray-400 text-xs">{{ v.year_of_production || (v.created_at ? new Date(v.created_at).getFullYear() : '—') }}</td>
+                    <td class="py-2.5 pr-4 text-gray-400 text-xs">{{ v.created_at ? v.created_at.slice(0, 10) : '—' }}</td>
+                    <td class="py-2.5" @click.stop="favoritesStore.toggleVideoFavorite(v.id)">
+                      <svg class="w-4 h-4" :class="favoritesStore.favoriteVideos.some(f => f.id === v.id) ? 'text-red-500 fill-red-500' : 'text-gray-300 fill-none'" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
+                      </svg>
                     </td>
-                    <td class="py-2.5 pr-4 text-[#111111] font-medium max-w-[280px] truncate">{{ v.title }}</td>
-                    <td class="py-2.5 pr-4 text-gray-500">{{ v.location || v.studio_name || '—' }}</td>
-                    <td class="py-2.5 pr-4 text-gray-500">{{ v.scene_number || '—' }}</td>
-                    <td class="py-2.5 pr-4 text-gray-400 text-xs">{{ v.created_at ? new Date(v.created_at).getFullYear() : '—' }}</td>
-                    <td class="py-2.5 text-gray-400 text-xs">{{ v.created_at ? v.created_at.slice(0, 10) : '—' }}</td>
                   </tr>
                 </tbody>
               </table>

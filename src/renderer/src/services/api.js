@@ -1,7 +1,7 @@
 import axios from 'axios'
 
-const API_BASE_URL = 'http://13.229.60.173/api/v1'
-// const API_BASE_URL = 'http://localhost:8000/api/v1'
+const API_BASE_URL = ''
+// const API_BASE_URL = 'http://63.178.63.34/api/v1'
 
 const api = axios.create({
   baseURL: API_BASE_URL,

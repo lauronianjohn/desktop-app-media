@@ -10,6 +10,7 @@ import * as ratingRepo from '../database/repositories/ratingRepo.js'
 import * as settingsRepo from '../database/repositories/settingsRepo.js'
 import * as characterRepo from '../database/repositories/characterRepo.js'
 import * as syncQueueRepo from '../database/repositories/syncQueueRepo.js'
+import * as videoImagesRepo from '../database/repositories/videoImagesRepo.js'
 
 export function registerDatabaseHandlers() {
   // Users
@@ -43,6 +44,12 @@ export function registerDatabaseHandlers() {
   ipcMain.handle('db:videos:bulkUpdateLocalPaths', (_, updates) => videoRepo.bulkUpdateLocalPaths(updates))
   ipcMain.handle('db:videos:getDistinctValues', (_, column) => videoRepo.getDistinctValues(column))
   ipcMain.handle('db:videos:getDistinctKeywords', () => videoRepo.getDistinctKeywords())
+  ipcMain.handle('db:videos:renameFilterValue', (_, column, oldValue, newValue) => videoRepo.renameFilterValue(column, oldValue, newValue))
+  ipcMain.handle('db:videos:deleteFilterValue', (_, column, value) => videoRepo.deleteFilterValue(column, value))
+  ipcMain.handle('db:videos:renameKeyword', (_, oldKw, newKw) => videoRepo.renameKeyword(oldKw, newKw))
+  ipcMain.handle('db:videos:deleteKeyword', (_, kw) => videoRepo.deleteKeyword(kw))
+  ipcMain.handle('db:videos:checkPaths', (_, paths) => videoRepo.checkPaths(paths))
+  ipcMain.handle('db:videos:checkTitles', (_, titles) => videoRepo.checkTitles(titles))
 
   // Performers
   ipcMain.handle('db:performers:getAll', (_, filters) => performerRepo.getAll(filters))
@@ -55,6 +62,12 @@ export function registerDatabaseHandlers() {
   ipcMain.handle('db:performers:getByVideoId', (_, videoId) => performerRepo.getByVideoId(videoId))
   ipcMain.handle('db:performers:setVideoPerformers', (_, videoId, performerIds) => performerRepo.setVideoPerformers(videoId, performerIds))
   ipcMain.handle('db:performers:bulkUpdateProfileImagePaths', (_, updates) => performerRepo.bulkUpdateProfileImagePaths(updates))
+  ipcMain.handle('db:performers:getDistinctAttributeValues', (_, column) => performerRepo.getDistinctAttributeValues(column))
+  ipcMain.handle('db:performers:renameAttributeValue', (_, column, oldValue, newValue) => performerRepo.renameAttributeValue(column, oldValue, newValue))
+  ipcMain.handle('db:performers:deleteAttributeValue', (_, column, value) => performerRepo.deleteAttributeValue(column, value))
+  ipcMain.handle('db:performers:getDistinctCsvAttributeValues', (_, column) => performerRepo.getDistinctCsvAttributeValues(column))
+  ipcMain.handle('db:performers:renameCsvAttributeValue', (_, column, oldValue, newValue) => performerRepo.renameCsvAttributeValue(column, oldValue, newValue))
+  ipcMain.handle('db:performers:deleteCsvAttributeValue', (_, column, value) => performerRepo.deleteCsvAttributeValue(column, value))
 
   // Awards
   ipcMain.handle('db:awards:getByPerformer', (_, performerId) => {
@@ -78,6 +91,13 @@ export function registerDatabaseHandlers() {
     const db = getDatabase()
     db.prepare('DELETE FROM awards WHERE id = ?').run(id)
   })
+
+  // Video Images (multiple covers per media)
+  ipcMain.handle('db:videoImages:getByVideoId', (_, videoId) => videoImagesRepo.getByVideoId(videoId))
+  ipcMain.handle('db:videoImages:create', (_, data) => videoImagesRepo.create(data))
+  ipcMain.handle('db:videoImages:delete', (_, id) => videoImagesRepo.remove(id))
+  ipcMain.handle('db:videoImages:setPrimary', (_, videoId, imageId) => videoImagesRepo.setPrimary(videoId, imageId))
+  ipcMain.handle('db:videoImages:setByVideoId', (_, videoId, images) => videoImagesRepo.setByVideoId(videoId, images))
 
   // Home page stats — all counts in a single query
   ipcMain.handle('db:stats', () => {
@@ -188,6 +208,7 @@ export function registerDatabaseHandlers() {
       }
       if (entityType === 'performers') {
         db.prepare('UPDATE performer_video SET performer_id = ? WHERE performer_id = ?').run(newId, oldId)
+        db.prepare('UPDATE favorite_performers SET performer_id = ? WHERE performer_id = ?').run(newId, oldId)
       }
     } finally {
       db.pragma('foreign_keys = ON')
