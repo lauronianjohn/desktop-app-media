@@ -46,6 +46,9 @@ export function registerDatabaseHandlers() {
   ipcMain.handle('db:videos:getDistinctKeywords', () => videoRepo.getDistinctKeywords())
   ipcMain.handle('db:videos:renameFilterValue', (_, column, oldValue, newValue) => videoRepo.renameFilterValue(column, oldValue, newValue))
   ipcMain.handle('db:videos:deleteFilterValue', (_, column, value) => videoRepo.deleteFilterValue(column, value))
+  ipcMain.handle('db:videos:getDistinctProductionYears', () => videoRepo.getDistinctProductionYears())
+  ipcMain.handle('db:videos:renameProductionYear', (_, oldYear, newYear) => videoRepo.renameProductionYear(oldYear, newYear))
+  ipcMain.handle('db:videos:deleteProductionYear', (_, year) => videoRepo.deleteProductionYear(year))
   ipcMain.handle('db:videos:renameKeyword', (_, oldKw, newKw) => videoRepo.renameKeyword(oldKw, newKw))
   ipcMain.handle('db:videos:deleteKeyword', (_, kw) => videoRepo.deleteKeyword(kw))
   ipcMain.handle('db:videos:checkPaths', (_, paths) => videoRepo.checkPaths(paths))
@@ -68,6 +71,9 @@ export function registerDatabaseHandlers() {
   ipcMain.handle('db:performers:getDistinctCsvAttributeValues', (_, column) => performerRepo.getDistinctCsvAttributeValues(column))
   ipcMain.handle('db:performers:renameCsvAttributeValue', (_, column, oldValue, newValue) => performerRepo.renameCsvAttributeValue(column, oldValue, newValue))
   ipcMain.handle('db:performers:deleteCsvAttributeValue', (_, column, value) => performerRepo.deleteCsvAttributeValue(column, value))
+  ipcMain.handle('db:performers:getDistinctFieldValues', (_, column) => performerRepo.getDistinctFieldValues(column))
+  ipcMain.handle('db:performers:renameFieldValue', (_, column, oldValue, newValue) => performerRepo.renameFieldValue(column, oldValue, newValue))
+  ipcMain.handle('db:performers:deleteFieldValue', (_, column, value) => performerRepo.deleteFieldValue(column, value))
 
   // Awards
   ipcMain.handle('db:awards:getByPerformer', (_, performerId) => {
@@ -136,6 +142,9 @@ export function registerDatabaseHandlers() {
   ipcMain.handle('db:studios:update', (_, id, data) => studioRepo.update(id, data))
   ipcMain.handle('db:studios:delete', (_, id) => studioRepo.remove(id))
   ipcMain.handle('db:studios:bulkInsert', (_, items) => studioRepo.bulkInsert(items))
+  ipcMain.handle('db:studios:getDistinctNames', () => studioRepo.getDistinctNames())
+  ipcMain.handle('db:studios:renameByName', (_, oldName, newName) => studioRepo.renameByName(oldName, newName))
+  ipcMain.handle('db:studios:deleteByName', (_, name) => studioRepo.deleteByName(name))
 
   // Favorites
   ipcMain.handle('db:favorites:getVideos', (_, userId) => favoriteRepo.getVideos(userId))

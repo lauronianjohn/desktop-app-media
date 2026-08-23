@@ -47,6 +47,9 @@ const db = {
     getDistinctKeywords: () => ipcRenderer.invoke('db:videos:getDistinctKeywords'),
     renameFilterValue: (column, oldValue, newValue) => ipcRenderer.invoke('db:videos:renameFilterValue', column, oldValue, newValue),
     deleteFilterValue: (column, value) => ipcRenderer.invoke('db:videos:deleteFilterValue', column, value),
+    getDistinctProductionYears: () => ipcRenderer.invoke('db:videos:getDistinctProductionYears'),
+    renameProductionYear: (oldYear, newYear) => ipcRenderer.invoke('db:videos:renameProductionYear', oldYear, newYear),
+    deleteProductionYear: (year) => ipcRenderer.invoke('db:videos:deleteProductionYear', year),
     renameKeyword: (oldKw, newKw) => ipcRenderer.invoke('db:videos:renameKeyword', oldKw, newKw),
     deleteKeyword: (kw) => ipcRenderer.invoke('db:videos:deleteKeyword', kw),
     checkPaths: (paths) => ipcRenderer.invoke('db:videos:checkPaths', paths),
@@ -68,7 +71,10 @@ const db = {
     deleteAttributeValue: (column, value) => ipcRenderer.invoke('db:performers:deleteAttributeValue', column, value),
     getDistinctCsvAttributeValues: (column) => ipcRenderer.invoke('db:performers:getDistinctCsvAttributeValues', column),
     renameCsvAttributeValue: (column, oldValue, newValue) => ipcRenderer.invoke('db:performers:renameCsvAttributeValue', column, oldValue, newValue),
-    deleteCsvAttributeValue: (column, value) => ipcRenderer.invoke('db:performers:deleteCsvAttributeValue', column, value)
+    deleteCsvAttributeValue: (column, value) => ipcRenderer.invoke('db:performers:deleteCsvAttributeValue', column, value),
+    getDistinctFieldValues: (column) => ipcRenderer.invoke('db:performers:getDistinctFieldValues', column),
+    renameFieldValue: (column, oldValue, newValue) => ipcRenderer.invoke('db:performers:renameFieldValue', column, oldValue, newValue),
+    deleteFieldValue: (column, value) => ipcRenderer.invoke('db:performers:deleteFieldValue', column, value)
   },
   categories: {
     getAll: () => ipcRenderer.invoke('db:categories:getAll'),
@@ -84,7 +90,10 @@ const db = {
     create: (data) => ipcRenderer.invoke('db:studios:create', data),
     update: (id, data) => ipcRenderer.invoke('db:studios:update', id, data),
     delete: (id) => ipcRenderer.invoke('db:studios:delete', id),
-    bulkInsert: (items) => ipcRenderer.invoke('db:studios:bulkInsert', items)
+    bulkInsert: (items) => ipcRenderer.invoke('db:studios:bulkInsert', items),
+    getDistinctNames: () => ipcRenderer.invoke('db:studios:getDistinctNames'),
+    renameByName: (oldName, newName) => ipcRenderer.invoke('db:studios:renameByName', oldName, newName),
+    deleteByName: (name) => ipcRenderer.invoke('db:studios:deleteByName', name)
   },
   favorites: {
     getVideos: (userId) => ipcRenderer.invoke('db:favorites:getVideos', userId),

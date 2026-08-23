@@ -47,6 +47,25 @@ export function remove(id) {
   db.prepare('DELETE FROM studios WHERE id = ?').run(id)
 }
 
+export function getDistinctNames() {
+  return getDatabase()
+    .prepare(`SELECT DISTINCT name FROM studios WHERE name IS NOT NULL AND name != '' ORDER BY name ASC`)
+    .all()
+    .map(r => r.name)
+}
+
+export function renameByName(oldName, newName) {
+  const db = getDatabase()
+  db.prepare(`UPDATE studios SET name = ?, updated_at = datetime('now') WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))`)
+    .run(newName.trim(), oldName)
+}
+
+// Deletes the studio row(s) outright; videos.studio_id is set to NULL via ON DELETE SET NULL
+export function deleteByName(name) {
+  const db = getDatabase()
+  db.prepare(`DELETE FROM studios WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))`).run(name)
+}
+
 export function bulkInsert(items) {
   const db = getDatabase()
   const stmt = db.prepare(`INSERT OR REPLACE INTO studios (id, name, slug, description, logo_path, website_url, founded, is_active, created_at, updated_at)

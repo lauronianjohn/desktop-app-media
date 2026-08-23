@@ -317,6 +317,42 @@ export function deleteAttributeValue(column, value) {
     .run(value)
 }
 
+// Fields that live directly on the performers table (not performer_attributes)
+const ALLOWED_PERFORMER_FIELD_COLS = new Set(['birthdate', 'career_start', 'career_end'])
+const NUMERIC_PERFORMER_FIELD_COLS = new Set(['career_start', 'career_end'])
+
+export function getDistinctFieldValues(column) {
+  if (!ALLOWED_PERFORMER_FIELD_COLS.has(column)) return []
+  const emptyCheck = NUMERIC_PERFORMER_FIELD_COLS.has(column) ? '' : `AND ${column} != ''`
+  return getDatabase()
+    .prepare(`SELECT DISTINCT ${column} FROM performers WHERE ${column} IS NOT NULL ${emptyCheck} ORDER BY ${column} ASC`)
+    .all()
+    .map(r => String(r[column]))
+}
+
+export function renameFieldValue(column, oldValue, newValue) {
+  if (!ALLOWED_PERFORMER_FIELD_COLS.has(column)) throw new Error('Invalid column')
+  const db = getDatabase()
+  if (NUMERIC_PERFORMER_FIELD_COLS.has(column)) {
+    if (!/^\d{4}$/.test(String(newValue).trim())) throw new Error('Invalid year')
+    db.prepare(`UPDATE performers SET ${column} = ?, updated_at = datetime('now') WHERE ${column} = ?`)
+      .run(Number(newValue), Number(oldValue))
+  } else {
+    db.prepare(`UPDATE performers SET ${column} = ?, updated_at = datetime('now') WHERE LOWER(TRIM(${column})) = LOWER(TRIM(?))`)
+      .run(newValue.trim(), oldValue)
+  }
+}
+
+export function deleteFieldValue(column, value) {
+  if (!ALLOWED_PERFORMER_FIELD_COLS.has(column)) throw new Error('Invalid column')
+  const db = getDatabase()
+  if (NUMERIC_PERFORMER_FIELD_COLS.has(column)) {
+    db.prepare(`UPDATE performers SET ${column} = NULL, updated_at = datetime('now') WHERE ${column} = ?`).run(Number(value))
+  } else {
+    db.prepare(`UPDATE performers SET ${column} = NULL, updated_at = datetime('now') WHERE LOWER(TRIM(${column})) = LOWER(TRIM(?))`).run(value)
+  }
+}
+
 const ALLOWED_CSV_ATTR_COLS = new Set(['tattoos_desc', 'piercings_desc'])
 
 export function getDistinctCsvAttributeValues(column) {

@@ -1,7 +1,7 @@
 import axios from 'axios'
 
-const API_BASE_URL = ''
-// const API_BASE_URL = 'http://63.178.63.34/api/v1'
+//const API_BASE_URL = ''
+const API_BASE_URL = 'http://63.178.63.34/api/v1'
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -17,7 +17,7 @@ api.interceptors.response.use(
     if (error.response?.status === 401 && !originalRequest._retry) {
       originalRequest._retry = true
       try {
-        const email    = import.meta.env.VITE_AUTH_EMAIL
+        const email = import.meta.env.VITE_AUTH_EMAIL
         const password = import.meta.env.VITE_AUTH_PASSWORD
         if (email && password) {
           const { useAuthStore } = await import('../stores/auth.js')

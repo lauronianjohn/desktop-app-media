@@ -402,6 +402,27 @@ export function deleteFilterValue(column, value) {
     .run(value)
 }
 
+// Year of Production is derived from published_at ('YYYY-01-01'), not a plain column
+export function getDistinctProductionYears() {
+  return getDatabase()
+    .prepare(`SELECT DISTINCT substr(published_at, 1, 4) AS year FROM videos WHERE published_at IS NOT NULL AND published_at != '' ORDER BY year ASC`)
+    .all()
+    .map(r => r.year)
+}
+
+export function renameProductionYear(oldYear, newYear) {
+  if (!/^\d{4}$/.test(String(newYear).trim())) throw new Error('Invalid year')
+  const db = getDatabase()
+  db.prepare(`UPDATE videos SET published_at = ? || substr(published_at, 5), updated_at = datetime('now') WHERE substr(published_at, 1, 4) = ?`)
+    .run(String(newYear).trim(), String(oldYear).trim())
+}
+
+export function deleteProductionYear(year) {
+  const db = getDatabase()
+  db.prepare(`UPDATE videos SET published_at = NULL, updated_at = datetime('now') WHERE substr(published_at, 1, 4) = ?`)
+    .run(String(year).trim())
+}
+
 export function renameKeyword(oldKw, newKw) {
   const db = getDatabase()
   const rows = db.prepare(`SELECT id, keywords FROM videos WHERE keywords IS NOT NULL AND keywords != ''`).all()

@@ -221,14 +221,16 @@ const filterCategories = [
   { key: 'country_of_origin', label: 'Country', type: 'media' },
   { key: 'cast_scene', label: 'Cast', type: 'media' },
   { key: 'cumshot_location', label: 'Cumshot', type: 'media' },
+  { key: 'year_of_production', label: 'Year of Production', type: 'video_year' },
+  { key: 'studio', label: 'Production Studio', type: 'studio' },
   { key: 'hair_color', label: 'Hair Color', type: 'performer' },
-  { key: 'hair_length', label: 'Hair Length', type: 'performer' },
-  { key: 'eye_color', label: 'Eye Color', type: 'performer' },
   { key: 'ethnicity', label: 'Ethnicity', type: 'performer' },
-  { key: 'body_type', label: 'Body Type', type: 'performer' },
   { key: 'breast_size', label: 'Breast Size', type: 'performer' },
   { key: 'tattoos_desc', label: 'Tattoo', type: 'performer_csv' },
   { key: 'piercings_desc', label: 'Piercing', type: 'performer_csv' },
+  { key: 'birthdate', label: 'Birthday', type: 'performer_field' },
+  { key: 'career_start', label: 'Career Start Year', type: 'performer_field' },
+  { key: 'career_end', label: 'Career End Year', type: 'performer_field' },
 ]
 const activeFilterCat = ref('location')
 const filterValues = ref([])
@@ -246,6 +248,9 @@ const filteredValues = computed(() => {
 })
 
 const activeCatMeta = computed(() => filterCategories.find(c => c.key === activeFilterCat.value))
+const isYearField = computed(() => activeFilterCat.value === 'career_start' || activeFilterCat.value === 'career_end')
+const currentYear = new Date().getFullYear()
+const YEAR_OPTIONS = Array.from({ length: currentYear - 1969 }, (_, i) => String(currentYear - i))
 
 async function loadFilterValues() {
   filterLoading.value = true
@@ -258,6 +263,12 @@ async function loadFilterValues() {
       filterValues.value = await window.db.performers.getDistinctCsvAttributeValues(cat.key)
     } else if (cat?.type === 'performer') {
       filterValues.value = await window.db.performers.getDistinctAttributeValues(cat.key)
+    } else if (cat?.type === 'performer_field') {
+      filterValues.value = await window.db.performers.getDistinctFieldValues(cat.key)
+    } else if (cat?.type === 'video_year') {
+      filterValues.value = await window.db.videos.getDistinctProductionYears()
+    } else if (cat?.type === 'studio') {
+      filterValues.value = await window.db.studios.getDistinctNames()
     } else if (activeFilterCat.value === 'keywords') {
       filterValues.value = await window.db.videos.getDistinctKeywords()
     } else {
@@ -279,6 +290,12 @@ async function saveRename() {
       await window.db.performers.renameCsvAttributeValue(cat.key, oldVal, newVal.trim())
     } else if (cat?.type === 'performer') {
       await window.db.performers.renameAttributeValue(cat.key, oldVal, newVal.trim())
+    } else if (cat?.type === 'performer_field') {
+      await window.db.performers.renameFieldValue(cat.key, oldVal, newVal.trim())
+    } else if (cat?.type === 'video_year') {
+      await window.db.videos.renameProductionYear(oldVal, newVal.trim())
+    } else if (cat?.type === 'studio') {
+      await window.db.studios.renameByName(oldVal, newVal.trim())
     } else if (activeFilterCat.value === 'keywords') {
       await window.db.videos.renameKeyword(oldVal, newVal.trim())
     } else {
@@ -297,6 +314,12 @@ async function confirmDelete(value) {
       await window.db.performers.deleteCsvAttributeValue(cat.key, value)
     } else if (cat?.type === 'performer') {
       await window.db.performers.deleteAttributeValue(cat.key, value)
+    } else if (cat?.type === 'performer_field') {
+      await window.db.performers.deleteFieldValue(cat.key, value)
+    } else if (cat?.type === 'video_year') {
+      await window.db.videos.deleteProductionYear(value)
+    } else if (cat?.type === 'studio') {
+      await window.db.studios.deleteByName(value)
     } else if (activeFilterCat.value === 'keywords') {
       await window.db.videos.deleteKeyword(value)
     } else {
@@ -317,6 +340,12 @@ async function deleteAllValues() {
         await window.db.performers.deleteCsvAttributeValue(cat.key, val)
       } else if (cat?.type === 'performer') {
         await window.db.performers.deleteAttributeValue(cat.key, val)
+      } else if (cat?.type === 'performer_field') {
+        await window.db.performers.deleteFieldValue(cat.key, val)
+      } else if (cat?.type === 'video_year') {
+        await window.db.videos.deleteProductionYear(val)
+      } else if (cat?.type === 'studio') {
+        await window.db.studios.deleteByName(val)
       } else if (activeFilterCat.value === 'keywords') {
         await window.db.videos.deleteKeyword(val)
       } else {
@@ -945,7 +974,7 @@ async function updateAllPaths() {
               <div class="flex flex-wrap items-center gap-2">
                 <span class="text-[10px] font-bold uppercase tracking-widest text-gray-400 w-12 shrink-0">Media</span>
                 <button
-                  v-for="cat in filterCategories.filter(c => c.type === 'media')"
+                  v-for="cat in filterCategories.filter(c => c.type === 'media' || c.type === 'video_year' || c.type === 'studio')"
                   :key="cat.key"
                   class="px-3 py-1 text-xs font-semibold rounded-full border transition"
                   :class="activeFilterCat === cat.key
@@ -957,7 +986,7 @@ async function updateAllPaths() {
               <div class="flex flex-wrap items-center gap-2">
                 <span class="text-[10px] font-bold uppercase tracking-widest text-gray-400 w-12 shrink-0">Perf.</span>
                 <button
-                  v-for="cat in filterCategories.filter(c => c.type === 'performer' || c.type === 'performer_csv')"
+                  v-for="cat in filterCategories.filter(c => c.type === 'performer' || c.type === 'performer_csv' || c.type === 'performer_field')"
                   :key="cat.key"
                   class="px-3 py-1 text-xs font-semibold rounded-full border transition"
                   :class="activeFilterCat === cat.key
@@ -1019,7 +1048,17 @@ async function updateAllPaths() {
                 >
                   <!-- Inline rename input -->
                   <template v-if="editingValue && editingValue.old === val">
+                    <select
+                      v-if="isYearField"
+                      v-model="editingValue.new"
+                      class="flex-1 bg-white border border-[#0B3D91] rounded-lg px-3 py-1 text-sm text-[#111111] focus:outline-none"
+                      @keydown.enter="saveRename"
+                      @keydown.escape="editingValue = null"
+                    >
+                      <option v-for="y in YEAR_OPTIONS" :key="y" :value="y">{{ y }}</option>
+                    </select>
                     <input
+                      v-else
                       v-model="editingValue.new"
                       type="text"
                       class="flex-1 bg-white border border-[#0B3D91] rounded-lg px-3 py-1 text-sm text-[#111111] focus:outline-none"

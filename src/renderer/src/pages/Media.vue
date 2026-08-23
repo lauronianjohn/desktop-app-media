@@ -161,7 +161,7 @@ function applyFilters(filters) {
 
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
 const activeLetter = ref(localStorage.getItem('media-active-letter') || null)
-const activeType = ref(localStorage.getItem('media-active-type') || null)
+const activeType = ref(null) // Media page always defaults to "All" on open
 const currentPage = ref(Number(localStorage.getItem('media-current-page')) || 1)
 const viewMode = ref('grid')   // 'grid' or 'list'
 const showRightPanel = ref(true)
@@ -225,7 +225,6 @@ function buildFilters() {
 
 function setType(type) {
   activeType.value = activeType.value === type ? null : type
-  localStorage.setItem('media-active-type', activeType.value || '')
   currentPage.value = 1
   localStorage.setItem('media-current-page', '1')
   load()
