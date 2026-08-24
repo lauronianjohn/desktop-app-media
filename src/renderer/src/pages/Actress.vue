@@ -92,7 +92,7 @@ const activeLetter = ref(localStorage.getItem('performers-active-letter') || 'A'
 const searchInput = ref('')
 const search = ref('')
 const currentPage = ref(1)
-const viewMode = ref('list')
+const viewMode = ref('grid')
 const listSortBy = ref('name')
 const listSortDir = ref('asc')
 function setListSort(col) {
@@ -136,7 +136,7 @@ const sortedVideos = computed(() => {
     else if (videosSortBy.value === 'title') { va = (a.title || '').toLowerCase(); vb = (b.title || '').toLowerCase() }
     else if (videosSortBy.value === 'distributor') { va = (a.distributor || '').toLowerCase(); vb = (b.distributor || '').toLowerCase() }
     else if (videosSortBy.value === 'scene_number') { va = a.scene_number ?? -1; vb = b.scene_number ?? -1 }
-    else if (videosSortBy.value === 'year') { va = a.created_at ? new Date(a.created_at).getFullYear() : 0; vb = b.created_at ? new Date(b.created_at).getFullYear() : 0 }
+    else if (videosSortBy.value === 'year') { va = a.published_at ? new Date(a.published_at).getFullYear() : 0; vb = b.published_at ? new Date(b.published_at).getFullYear() : 0 }
     else { va = a.created_at || ''; vb = b.created_at || '' }
     if (va < vb) return -dir
     if (va > vb) return dir
@@ -863,7 +863,7 @@ const visiblePages = computed(() => {
                       <td class="py-2 pr-4 text-[#111111] font-medium max-w-[260px] truncate">{{ video.title }}</td>
                       <td class="py-2 pr-4 text-gray-500">{{ video.distributor || video.studio_name || '—' }}</td>
                       <td v-if="mediaTab === 'scene'" class="py-2 pr-4 text-gray-500">{{ video.scene_number || '—' }}</td>
-                      <td class="py-2 pr-4 text-gray-400 text-xs">{{ video.year_of_production || (video.created_at ? new Date(video.created_at).getFullYear() : '—') }}</td>
+                      <td class="py-2 pr-4 text-gray-400 text-xs">{{ video.published_at ? new Date(video.published_at).getFullYear() : '—' }}</td>
                       <td class="py-2 pr-4 text-gray-400 text-xs">{{ video.created_at ? video.created_at.slice(0, 10) : '—' }}</td>
                       <td class="py-2 w-6" @click.stop>
                         <button @click="toggleFavoriteVideo(video)" class="transition">

@@ -1298,7 +1298,7 @@ async function openPictureSetFolder() {
 
           <!-- Meta -->
           <div class="px-8 py-5">
-            <div class="flex gap-8">
+            <div class="flex">
               <div class="flex-1 text-sm text-gray-600 space-y-2">
                 <div class="flex items-center gap-3 text-sm text-gray-500">
                   <!-- Picture badge -->
@@ -1332,16 +1332,6 @@ async function openPictureSetFolder() {
                   <p v-if="currentVideo.clothing"><span class="text-gray-300">Clothing:</span> {{ currentVideo.clothing }}</p>
                   <p v-if="currentVideo.keywords"><span class="text-gray-300">Keywords:</span> {{ currentVideo.keywords }}</p>
                 </div>
-              </div>
-              <!-- Right col: production fields -->
-              <div class="w-52 shrink-0 text-sm space-y-1.5">
-                <p v-if="currentVideo.studio_name"><span class="text-gray-300">Studio:</span> {{ currentVideo.studio_name }}</p>
-                <p v-if="currentVideo.video_type === 'scene' ? currentVideo.distributor : (currentVideo.location || currentVideo.distributor)">
-                  <span class="text-gray-300">Distributor:</span>
-                  {{ currentVideo.video_type === 'scene' ? currentVideo.distributor : (currentVideo.location || currentVideo.distributor) }}
-                </p>
-                <p v-if="currentVideo.cumshot_location"><span class="text-gray-300">Cumshot:</span> {{ currentVideo.cumshot_location }}</p>
-                <p v-if="currentVideo.ethnicity"><span class="text-gray-300">Ethnicity:</span> {{ currentVideo.ethnicity }}</p>
               </div>
             </div>
           </div>
@@ -1628,7 +1618,7 @@ async function openPictureSetFolder() {
                 </div>
                 <div>
                   <span class="text-gray-400">Distributor: </span>
-                  <span>{{ currentVideo.video_type === 'scene' ? (currentVideo.distributor || 'N/A') : (currentVideo.location || currentVideo.distributor || 'N/A') }}</span>
+                  <span>{{ currentVideo.distributor || 'N/A' }}</span>
                 </div>
                 <div>
                   <span class="text-gray-400">Director: </span>
@@ -1681,6 +1671,10 @@ async function openPictureSetFolder() {
                 <div>
                   <span class="text-gray-400">Lesbian: </span>
                   <span>{{ currentVideo.is_lesbian ? 'Yes' : 'No' }}</span>
+                </div>
+                <div>
+                  <span class="text-gray-400">Location: </span>
+                  <span>{{ currentVideo.location || 'N/A' }}</span>
                 </div>
               </div>
 

@@ -229,8 +229,7 @@ const filterCategories = [
   { key: 'tattoos_desc', label: 'Tattoo', type: 'performer_csv' },
   { key: 'piercings_desc', label: 'Piercing', type: 'performer_csv' },
   { key: 'birthdate', label: 'Birthday', type: 'performer_field' },
-  { key: 'career_start', label: 'Career Start Year', type: 'performer_field' },
-  { key: 'career_end', label: 'Career End Year', type: 'performer_field' },
+  { key: 'year_active', label: 'Year Active Career', type: 'performer_field' },
 ]
 const activeFilterCat = ref('location')
 const filterValues = ref([])
@@ -248,9 +247,6 @@ const filteredValues = computed(() => {
 })
 
 const activeCatMeta = computed(() => filterCategories.find(c => c.key === activeFilterCat.value))
-const isYearField = computed(() => activeFilterCat.value === 'career_start' || activeFilterCat.value === 'career_end')
-const currentYear = new Date().getFullYear()
-const YEAR_OPTIONS = Array.from({ length: currentYear - 1969 }, (_, i) => String(currentYear - i))
 
 async function loadFilterValues() {
   filterLoading.value = true
@@ -1048,17 +1044,7 @@ async function updateAllPaths() {
                 >
                   <!-- Inline rename input -->
                   <template v-if="editingValue && editingValue.old === val">
-                    <select
-                      v-if="isYearField"
-                      v-model="editingValue.new"
-                      class="flex-1 bg-white border border-[#0B3D91] rounded-lg px-3 py-1 text-sm text-[#111111] focus:outline-none"
-                      @keydown.enter="saveRename"
-                      @keydown.escape="editingValue = null"
-                    >
-                      <option v-for="y in YEAR_OPTIONS" :key="y" :value="y">{{ y }}</option>
-                    </select>
                     <input
-                      v-else
                       v-model="editingValue.new"
                       type="text"
                       class="flex-1 bg-white border border-[#0B3D91] rounded-lg px-3 py-1 text-sm text-[#111111] focus:outline-none"

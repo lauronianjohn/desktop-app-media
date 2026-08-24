@@ -13,10 +13,10 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="min-h-screen w-full flex flex-col items-center justify-between py-24 px-12">
+  <div class="h-screen w-full relative">
 
-    <!-- Welcome text — vertically and horizontally centered -->
-    <div class="flex-1 flex items-center justify-center w-full">
+    <!-- Welcome text — anchored near the top so it doesn't cluster with the button -->
+    <div class="absolute inset-x-0 flex justify-center px-12" style="top: 16vh;">
       <div
         class="text-center px-14 py-10 rounded-2xl"
         :class="settings.backgroundImage ? 'backdrop-blur-sm bg-white/40 border border-white/60 shadow-lg' : ''"
@@ -33,17 +33,19 @@ onMounted(async () => {
       </div>
     </div>
 
-    <!-- Enter button — pinned to bottom -->
-    <div
-      class="px-14 py-8 rounded-2xl"
-      :class="settings.backgroundImage ? 'backdrop-blur-sm bg-white/40 border border-white/60 shadow-lg' : ''"
-    >
-      <button
-        class="px-16 py-4 bg-[#0B3D91] hover:bg-[#0a3580] text-white font-semibold rounded-lg text-xl transition"
-        @click="router.push({ name: 'Home' })"
+    <!-- Enter button — anchored near the bottom, well separated from the welcome text -->
+    <div class="absolute inset-x-0 flex justify-center px-12" style="bottom: 12vh;">
+      <div
+        class="px-14 py-8 rounded-2xl"
+        :class="settings.backgroundImage ? 'backdrop-blur-sm bg-white/40 border border-white/60 shadow-lg' : ''"
       >
-        Enter
-      </button>
+        <button
+          class="px-16 py-4 bg-[#0B3D91] hover:bg-[#0a3580] text-white font-semibold rounded-lg text-xl transition"
+          @click="router.push({ name: 'Home' })"
+        >
+          Enter
+        </button>
+      </div>
     </div>
 
   </div>

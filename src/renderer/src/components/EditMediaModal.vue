@@ -235,6 +235,16 @@ async function searchTitleAndFill() {
   finally { scrapeTitleLoading.value = false }
 }
 
+// Auto-search as you type, like the performer/actress search — debounced since
+// this hits IAFD over the network rather than the local DB.
+let titleSearchTimer = null
+watch(scrapeTitleQuery, (q) => {
+  clearTimeout(titleSearchTimer)
+  if (scrapeMode.value !== 'title') return
+  if (q.trim().length < 3) { scrapeTitleResults.value = []; return }
+  titleSearchTimer = setTimeout(searchTitleAndFill, 500)
+})
+
 async function pickTitleResult(item) {
   scrapeUrl.value = item.url; scrapeMode.value = 'url'
   scrapeTitleResults.value = []; scrapeTitleQuery.value = ''

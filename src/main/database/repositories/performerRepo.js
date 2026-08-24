@@ -318,7 +318,7 @@ export function deleteAttributeValue(column, value) {
 }
 
 // Fields that live directly on the performers table (not performer_attributes)
-const ALLOWED_PERFORMER_FIELD_COLS = new Set(['birthdate', 'career_start', 'career_end'])
+const ALLOWED_PERFORMER_FIELD_COLS = new Set(['birthdate', 'career_start', 'career_end', 'year_active'])
 const NUMERIC_PERFORMER_FIELD_COLS = new Set(['career_start', 'career_end'])
 
 export function getDistinctFieldValues(column) {

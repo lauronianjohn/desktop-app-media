@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Sidebar from '../components/Sidebar.vue'
 import { useToastStore } from '../stores/toast.js'
@@ -219,6 +219,19 @@ async function searchByTitle() {
     titleSearchLoading.value = false
   }
 }
+
+// Auto-search as you type, like the performer/actress search — debounced since
+// this hits IAFD over the network rather than the local DB.
+let mediaTitleSearchTimer = null
+watch(mediaTitleQuery, (q) => {
+  clearTimeout(mediaTitleSearchTimer)
+  if (mediaMode.value !== 'title') return
+  if (q.trim().length < 3) {
+    titleSearchResults.value = []
+    return
+  }
+  mediaTitleSearchTimer = setTimeout(searchByTitle, 500)
+})
 
 async function pickTitleResult(item) {
   mediaUrl.value = item.url

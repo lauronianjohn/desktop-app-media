@@ -53,11 +53,31 @@ export const useCharacterStore = defineStore('character', () => {
     genderCustom: ''
   })
 
-  const detailOptions = {
-    ethnicity: actressOptions.ethnicity,
-    hairColor: actressOptions.hairColor,
-    tattoo: actressOptions.tattoos,
-    piercing: actressOptions.piercings
+  // Seeded with the static fallback list; loadDetailOptions() replaces these with the
+  // live distinct values from the database so edits made in Settings > Manage Filter
+  // Values are reflected here instead of only ever showing the hardcoded defaults.
+  const detailOptions = reactive({
+    ethnicity: [...actressOptions.ethnicity],
+    hairColor: [...actressOptions.hairColor],
+    tattoo: [...actressOptions.tattoos],
+    piercing: [...actressOptions.piercings]
+  })
+
+  async function loadDetailOptions() {
+    try {
+      const [ethnicity, hairColor, tattoo, piercing] = await Promise.all([
+        window.db.performers.getDistinctAttributeValues('ethnicity'),
+        window.db.performers.getDistinctAttributeValues('hair_color'),
+        window.db.performers.getDistinctCsvAttributeValues('tattoos_desc'),
+        window.db.performers.getDistinctCsvAttributeValues('piercings_desc'),
+      ])
+      if (ethnicity?.length) detailOptions.ethnicity = ethnicity
+      if (hairColor?.length) detailOptions.hairColor = hairColor
+      if (tattoo?.length) detailOptions.tattoo = tattoo
+      if (piercing?.length) detailOptions.piercing = piercing
+    } catch {
+      // Keep the static fallback if the DB query fails
+    }
   }
 
   function setMorph(key, value) {
@@ -106,6 +126,7 @@ export const useCharacterStore = defineStore('character', () => {
     selectedHairStyle,
     details,
     detailOptions,
+    loadDetailOptions,
     setMorph,
     applyPreset,
     applySize,

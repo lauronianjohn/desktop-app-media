@@ -76,6 +76,7 @@ async function apply() {
 
 const previewVideos = ref([])
 const previewLoading = ref(false)
+const viewMode = ref('grid')
 const previewPage = ref(1)
 const previewTotal = ref(0)
 const previewPerPage = 18
@@ -334,8 +335,32 @@ watch(previewPage, loadPreview)
             <!-- Right: live video preview -->
             <div class="flex-1 bg-[#F0F4FF] rounded-2xl border border-gray-200 overflow-hidden flex flex-col">
               <div class="flex items-center justify-between px-5 py-3 border-b border-gray-200 shrink-0">
-                <span class="text-sm font-semibold text-[#1a3a6e]">Preview</span>
-                <span class="text-xs text-gray-400">{{ previewTotal }} result{{ previewTotal !== 1 ? 's' : '' }}</span>
+                <div class="flex items-center gap-3">
+                  <span class="text-sm font-semibold text-[#1a3a6e]">Preview</span>
+                  <span class="text-xs text-gray-400">{{ previewTotal }} result{{ previewTotal !== 1 ? 's' : '' }}</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <button
+                    class="p-1.5 rounded-lg transition"
+                    :class="viewMode === 'grid' ? 'bg-[#0B3D91] text-white' : 'text-gray-400 hover:text-[#111111]'"
+                    title="Grid view"
+                    @click="viewMode = 'grid'"
+                  >
+                    <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                      <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>
+                    </svg>
+                  </button>
+                  <button
+                    class="p-1.5 rounded-lg transition"
+                    :class="viewMode === 'list' ? 'bg-[#0B3D91] text-white' : 'text-gray-400 hover:text-[#111111]'"
+                    title="List view"
+                    @click="viewMode = 'list'"
+                  >
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                      <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>
+                    </svg>
+                  </button>
+                </div>
               </div>
               <div v-if="previewLoading" class="flex-1 flex items-center justify-center">
                 <svg class="w-6 h-6 animate-spin text-[#0B3D91]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 12a8 8 0 018-8" /></svg>
@@ -344,7 +369,8 @@ watch(previewPage, loadPreview)
                 <svg class="w-10 h-10" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3.375 19.5h17.25m-17.25 0a1.125 1.125 0 01-1.125-1.125M3.375 19.5h1.5C5.496 19.5 6 18.996 6 18.375m-3.75.125v-6.375A3.375 3.375 0 015.625 8.625h12.75A3.375 3.375 0 0121.75 12v6.375m-18.375 0h18.375" /></svg>
                 <p class="text-sm">No videos match these filters</p>
               </div>
-              <div v-else class="flex-1 overflow-y-auto p-4">
+              <!-- Grid view -->
+              <div v-else-if="viewMode === 'grid'" class="flex-1 overflow-y-auto p-4">
                 <div class="grid grid-cols-3 gap-3">
                   <div v-for="v in previewVideos" :key="v.id" class="bg-white rounded-xl border border-gray-200 overflow-hidden cursor-pointer hover:shadow-md transition" @click="selectedVideo = v">
                     <div class="aspect-video bg-gray-100 overflow-hidden relative" @vue:mounted="loadOsThumbnail(v)">
@@ -359,6 +385,25 @@ watch(previewPage, loadPreview)
                       <p class="text-xs font-semibold truncate text-[#111111]">{{ v.title }}</p>
                     </div>
                   </div>
+                </div>
+              </div>
+
+              <!-- List view -->
+              <div v-else class="flex-1 overflow-y-auto">
+                <div
+                  v-for="v in previewVideos" :key="v.id"
+                  class="flex items-center gap-3 px-4 py-2.5 border-b border-gray-100 hover:bg-white/60 transition cursor-pointer"
+                  @click="selectedVideo = v"
+                >
+                  <div class="w-16 aspect-video rounded-lg overflow-hidden bg-gray-100 shrink-0 relative" @vue:mounted="loadOsThumbnail(v)">
+                    <img v-if="osThumbnails[v.id]" :src="osThumbnails[v.id]" :alt="v.title" class="w-full h-full object-cover" />
+                    <img v-else-if="v.local_thumbnail_path || v.thumbnail_path" :src="resolveImagePath(v.thumbnail_path, v.local_thumbnail_path)" :alt="v.title" class="w-full h-full object-cover" />
+                    <div v-else class="w-full h-full flex items-center justify-center bg-gray-200">
+                      <svg class="w-5 h-5 text-gray-400" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
+                    </div>
+                    <span class="absolute top-0.5 left-0.5 px-1 py-0.5 rounded text-[8px] font-bold uppercase text-white" :class="v.video_type === 'scene' ? 'bg-violet-600' : v.video_type === 'picture' ? 'bg-pink-600' : 'bg-[#0B3D91]'">{{ v.video_type === 'scene' ? 'Scene' : v.video_type === 'picture' ? 'Pic' : 'Full' }}</span>
+                  </div>
+                  <p class="text-sm font-semibold truncate text-[#111111]">{{ v.title }}</p>
                 </div>
               </div>
               <!-- Pagination -->

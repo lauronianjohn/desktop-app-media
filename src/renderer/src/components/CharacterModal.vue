@@ -10,12 +10,16 @@ const breastSizeOptions = actressOptions.breastSize
 const currentYear = new Date().getFullYear()
 const yearOptions = Array.from({ length: currentYear - 1970 + 1 }, (_, i) => String(currentYear - i))
 
-defineProps({
+const props = defineProps({
   show: { type: Boolean, default: false }
 })
 
 const emit = defineEmits(['close', 'submit', 'select'])
 const character = useCharacterStore()
+
+// Refresh filter options from the DB each time the modal opens, so edits made in
+// Settings > Manage Filter Values (e.g. renaming a hair color) show up here.
+watch(() => props.show, (val) => { if (val) character.loadDetailOptions() }, { immediate: true })
 const { resolveImagePath } = useMediaPath()
 
 const gender = ref([])
